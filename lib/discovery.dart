@@ -50,6 +50,29 @@ class Discovery extends ChangeNotifier {
     SmartMode.duplicates,
   ];
   static const _rest = Duration(milliseconds: 32);
+  // Long enough to cover a fling or a transition after the finger lifts.
+  static const _quiet = Duration(milliseconds: 1800);
+  final _touched = Stopwatch();
+  void touch() => _touched
+    ..reset()
+    ..start();
+  Duration get _untilQuiet =>
+      _touched.isRunning ? _quiet - _touched.elapsed : Duration.zero;
+  // Lets totals be reused until the results change.
+  int version = 0;
+  @override
+  void notifyListeners() {
+    version++;
+    super.notifyListeners();
+  }
+
+  Future<FeatureWorker>? _worker;
+  void _closeWorker() {
+    _worker?.then((w) => w.close(), onError: (_) {});
+    _worker = null;
+    _parked.clear();
+  }
+
   static String _column(SmartMode mode) => switch (mode) {
     SmartMode.duplicates => 'hash',
     SmartMode.screenshots => 'category',
@@ -131,7 +154,8 @@ class Discovery extends ChangeNotifier {
   // Rests between background items, ending early if a category is opened.
   Future<void> _breathe() {
     final pause = _pause = Completer<void>();
-    _resting = Timer(_rest, _interrupt);
+    final wait = _untilQuiet;
+    _resting = Timer(wait > _rest ? wait : _rest, _interrupt);
     return pause.future;
   }
 
@@ -287,7 +311,7 @@ class Discovery extends ChangeNotifier {
       final text = await device.invokeMethod<String>('read', data);
       return {'category': classify('${m.title}\n${text ?? ""}')};
     }
-    final info = await compute(features, data);
+    final info = await (await (_worker ??= FeatureWorker.start())).read(data);
     return {'visual': info.hash, 'focus': info.focus};
   }
 
@@ -369,7 +393,7 @@ class Discovery extends ChangeNotifier {
           _advance(mode);
         }
         // Repaint less often when nobody is waiting for the results.
-        final due = timer.elapsedMilliseconds >= (warming ? 400 : 180);
+        final due = timer.elapsedMilliseconds >= (warming ? 1000 : 180);
         if (_dirty.length >= 12 || due) await _flush();
         if (first || due) {
           first = false;
@@ -378,7 +402,12 @@ class Discovery extends ChangeNotifier {
         }
         if (epoch != _epoch) break;
         if (analyzed && warming && _active.isEmpty) {
-          await _breathe();
+          do {
+            await _breathe();
+          } while (epoch == _epoch &&
+              _active.isEmpty &&
+              !paused &&
+              _untilQuiet > Duration.zero);
         } else {
           await Future<void>.delayed(Duration.zero);
         }
@@ -388,6 +417,7 @@ class Discovery extends ChangeNotifier {
       error = 'Analysis interrupted. Reopen this category to retry.';
     } finally {
       _running = false;
+      _closeWorker();
       if (_enabled) {
         notifyListeners();
         if (error == null) wake();

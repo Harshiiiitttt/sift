@@ -55,8 +55,29 @@ class Deck extends StatefulWidget {
   State<Deck> createState() => _DeckState();
 }
 
-class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
+class _DeckState extends State<Deck> with TickerProviderStateMixin {
   late final AnimationController motion;
+  // Cards behind stop short while the front one leaves, then spring the rest of
+  // the way. This is the distance left, in cards. It dips below zero as the new
+  // front card overshoots.
+  late final AnimationController lag;
+  static const _held = .62;
+  void settleStack() {
+    if (context.still) return;
+    // Start from where the cards are, even if an earlier spring is running.
+    lag.value += 1 - _held;
+    lag.animateWith(
+      SpringSimulation(
+        const SpringDescription(mass: 1, stiffness: 270, damping: 10.5),
+        lag.value,
+        0,
+        0,
+        tolerance: const Tolerance(distance: .002, velocity: .02),
+        snapToEnd: true,
+      ),
+    );
+  }
+
   late Widget controls;
   @override
   void didChangeDependencies() {
@@ -74,6 +95,8 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
     motion = AnimationController.unbounded(vsync: this);
+    lag = AnimationController.unbounded(vsync: this, value: 0)
+      ..addListener(() => setState(() {}));
   }
 
   Offset _offset = Offset.zero;
@@ -122,6 +145,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   };
   @override
   void dispose() {
+    lag.dispose();
     dim.dispose();
     favouritePull.dispose();
     motion.dispose();
@@ -255,7 +279,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         flight = Curves.easeInCubic.transform(liftTime);
         stackAdvance =
             startProgress +
-            (1 - startProgress) * Curves.easeOutBack.transform(liftTime);
+            (1 - startProgress) * Curves.easeOutCubic.transform(liftTime);
         offset = start.translate(0, -travel * flight);
       });
       favouritePull.value = 1 - flight;
@@ -282,6 +306,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       return;
     }
     committing = true;
+    bool saved = false;
     try {
       if (widget.haptics && (d != Decision.star || !favouriteThreshold)) {
         HapticFeedback.lightImpact();
@@ -302,6 +327,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       }
       if (mounted && widget.cards.firstOrNull?.key == card) {
         await widget.commit(d);
+        saved = true;
       }
     } on TickerCanceled {
       return;
@@ -320,6 +346,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
           committing = returning = false;
           offset = Offset.zero;
         });
+        if (saved) settleStack();
       }
     }
   }
@@ -438,6 +465,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     final progress = fill > 0
         ? stackAdvance
         : (offset.distance / (width * .92)).clamp(0.0, 1.0);
+    final risen = context.still ? progress : math.min(progress, _held);
     final caption = SizedBox(
       height: 28,
       child: Center(
@@ -551,7 +579,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                           fit: StackFit.expand,
                           children: [
                             for (int i = widget.cards.length - 1; i >= 0; i--)
-                              _card(i, progress, hint),
+                              _card(i, risen, hint),
                           ],
                         ),
                       ),
@@ -619,11 +647,16 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
 
   // Cards behind lean to opposite sides: one step left, then two to the right.
   // Interpolating by depth keeps each card in place as it moves up the stack.
-  static double _fan(double depth) =>
-      depth <= 1 ? -depth : -1 + (depth - 1) * 3;
+  static double _fan(double depth) => depth < 0
+      ? -depth * 3
+      : depth <= 1
+      ? -depth
+      : -1 + (depth - 1) * 3;
 
   Widget _card(int i, double progress, Decision? hint) {
-    final depth = i == 0 ? 0.0 : i - progress;
+    final depth = i == 0 ? lag.value : i - progress + lag.value;
+    // How far past its place the new front card has sprung.
+    final spring = math.max(0.0, -depth);
     final drag = i == 0 ? offset : Offset.zero;
     final ratio = (drag.dx / width).clamp(-1.0, 1.0);
     final lift = (drag.distance / width * 3).clamp(0.0, 1.0);
@@ -631,7 +664,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     final saving = i == 0 && fill > 0;
     final scale = saving
         ? 1 + .045 * releaseLift * (1 - fill) + .04 * fill - .18 * flight
-        : 1 - depth * .017 + lift * .045 * motionScale;
+        : 1 - depth * .017 + spring * .16 + lift * .045 * motionScale;
     final axis = rebounding ? reboundStart : drag;
     final horizontal = axis.dx.abs() >= axis.dy.abs();
     final reversed = axis.dx * drag.dx + axis.dy * drag.dy < 0;
@@ -658,7 +691,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       );
     return Transform.translate(
       key: ValueKey(widget.cards[i].key ?? i),
-      offset: drag.translate(_fan(depth) * 12, 0),
+      offset: drag.translate(_fan(depth) * 12, -60 * spring),
       child: Opacity(
         opacity: saving ? 1 - flight : 1,
         child: Transform(
@@ -681,7 +714,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                 fit: StackFit.expand,
                 children: [
                   RepaintBoundary(child: widget.cards[i]),
-                  if (i > 0)
+                  if (depth > 0)
                     ColoredBox(
                       color: context.ink.scrim.withValues(
                         alpha: math.max(0.0, depth) * .15,

@@ -140,6 +140,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   bool picking = false, loading = false;
   final input = TextEditingController();
   final scroll = ScrollController();
+  final scrubbed = Stopwatch();
   @override
   void dispose() {
     edge.dispose();
@@ -620,6 +621,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                   )
                 : DateScrubber(
                     controller: scroll,
+                    moving: scrubbed,
                     enabled: items.length >= 60,
                     bottom: context.navClearance,
                     label: (offset, width) {
@@ -646,6 +648,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                       child: GridView.builder(
                         padding: EdgeInsets.only(bottom: context.navClearance),
                         controller: scroll,
+                        physics: ScrubPhysics(scrubbed),
                         itemCount: items.length,
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: columns,

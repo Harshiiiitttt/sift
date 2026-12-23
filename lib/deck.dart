@@ -67,7 +67,14 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   }
 
   Offset offset = Offset.zero;
-  bool busy = false;
+  bool committing = false;
+  bool rebounding = false;
+  Offset pull = Offset.zero;
+  Offset reboundStart = Offset.zero;
+  double fill = 0, flight = 0;
+  double stackAdvance = 0;
+  double releaseLift = 0;
+  final favouritePull = ValueNotifier<double>(0);
   bool dragging = false;
   bool favouriteThreshold = false;
   Key? dragKey;
@@ -91,40 +98,67 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   };
   @override
   void dispose() {
+    favouritePull.dispose();
     motion.dispose();
     super.dispose();
   }
 
-  Future<void> move(Offset end, {bool spring = false, double speed = 0}) async {
+  Future<void> move(
+    Offset end, {
+    bool spring = false,
+    Offset velocity = Offset.zero,
+  }) async {
     final start = offset;
+    final delta = end - start;
+    if (context.still || delta == Offset.zero) {
+      setState(() => offset = end);
+      return;
+    }
+    final elastic = spring && rebounding;
     void tick() {
-      setState(
-        () => offset = Offset.lerp(start, end, motion.value.clamp(0.0, 1.0))!,
-      );
+      final t = elastic ? motion.value : motion.value.clamp(0.0, 1.0);
+      setState(() => offset = start + delta * t);
+      if (elastic) favouritePull.value = start.dy < 0 ? upwardPull(offset) : 0;
     }
 
     motion.value = 0;
     motion.addListener(tick);
     try {
-      if (context.still) {
-        motion.value = 1;
-      } else if (spring) {
+      if (spring) {
+        // Project pixels/second onto the normalized path from start to end.
+        final speed =
+            (velocity.dx * delta.dx + velocity.dy * delta.dy) /
+            delta.distanceSquared;
         await motion
             .animateWith(
               SpringSimulation(
-                const SpringDescription(mass: 1, stiffness: 330, damping: 26),
+                elastic
+                    ? const SpringDescription(
+                        mass: 1,
+                        stiffness: 420,
+                        damping: 17,
+                      )
+                    : const SpringDescription(
+                        mass: 1,
+                        stiffness: 330,
+                        damping: 26,
+                      ),
                 0,
                 1,
-                0,
+                speed.clamp(-18.0, 18.0),
               ),
             )
             .orCancel;
+        if (mounted) setState(() => offset = end);
       } else {
         await motion
             .animateTo(
               1,
               duration: Duration(
-                milliseconds: (285 - speed / 16).round().clamp(155, 285),
+                milliseconds: (285 - velocity.distance / 16).round().clamp(
+                  155,
+                  285,
+                ),
               ),
               curve: const Cubic(.34, .05, .54, .98),
             )
@@ -135,28 +169,104 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     }
   }
 
-  Future<void> complete(Decision? d, [double speed = 0]) async {
-    if (busy || widget.cards.isEmpty) return;
+  double upwardPull(Offset drag) =>
+      drag.dy < -drag.dx.abs() ? (-drag.dy / (width * .28)).clamp(0.0, 1.0) : 0;
+
+  Offset resisted(Offset raw) {
+    final distance = math.max(raw.dx.abs(), raw.dy.abs());
+    // Blend in downward resistance across diagonals without a sudden jump.
+    final free =
+        width * .28 * (raw.dy > raw.dx.abs() ? raw.dx.abs() / raw.dy : 1.0);
+    if (distance <= free || context.still) return raw;
+    final excess = distance - free;
+    return raw * ((free + excess / (1 + excess / (width * .65))) / distance);
+  }
+
+  Future<void> rebound(Offset velocity) async {
+    reboundStart = offset;
+    rebounding = true;
+    setState(() => favouriteThreshold = false);
+    try {
+      await move(Offset.zero, spring: true, velocity: velocity);
+      if (!mounted) return;
+      favouritePull.value = 0;
+      setState(() => rebounding = false);
+    } on TickerCanceled {
+      // A new drag owns the live position.
+    }
+  }
+
+  void grab() {
+    if (committing || widget.cards.isEmpty) return;
+    if (rebounding) {
+      motion.stop();
+      rebounding = false;
+    }
+    pull = offset;
+    dragKey = widget.cards.first.key;
+    favouriteThreshold = false;
+    dragging = true;
+  }
+
+  Future<void> saveFavourite() async {
+    if (context.still) return;
+    final start = offset;
+    final travel = MediaQuery.sizeOf(context).height * .65;
+    releaseLift = (start.distance / width * 3).clamp(0.0, 1.0);
+    final startProgress = (start.distance / (width * .92)).clamp(0.0, 1.0);
+    void tick() {
+      final ms = motion.value * 370;
+      setState(() {
+        fill = Curves.easeOutCubic.transform((ms / 150).clamp(0.0, 1.0));
+        final liftTime = ((ms - 150) / 220).clamp(0.0, 1.0);
+        flight = Curves.easeInCubic.transform(liftTime);
+        stackAdvance =
+            startProgress +
+            (1 - startProgress) * Curves.easeOutBack.transform(liftTime);
+        offset = start.translate(0, -travel * flight);
+      });
+      favouritePull.value = 1 - flight;
+    }
+
+    motion.value = 0;
+    motion.addListener(tick);
+    try {
+      await motion
+          .animateTo(1, duration: const Duration(milliseconds: 370))
+          .orCancel;
+    } finally {
+      motion.removeListener(tick);
+    }
+  }
+
+  Future<void> complete(Decision? d, [Offset velocity = Offset.zero]) async {
+    if (committing || rebounding || widget.cards.isEmpty) return;
     final card = widget.cards.first.key;
     if (dragging && dragKey != card) d = null;
-    busy = true;
     dragging = false;
+    if (d == null) {
+      await rebound(velocity);
+      return;
+    }
+    committing = true;
     try {
-      if (d == null) {
-        await move(Offset.zero, spring: true);
-        return;
-      }
       if (widget.haptics && (d != Decision.star || !favouriteThreshold)) {
         HapticFeedback.lightImpact();
       }
-      final screen = MediaQuery.sizeOf(context);
-      final target = d == Decision.star
-          ? Offset(offset.dx, -screen.height)
-          : Offset(
-              (d == left ? -1 : 1) * (screen.width + width) / 1.45,
-              offset.dy * .75 - 36,
-            );
-      await move(target, speed: speed);
+      favouriteThreshold = false;
+      if (d == Decision.star) {
+        await saveFavourite();
+      } else {
+        favouritePull.value = 0;
+        final screen = MediaQuery.sizeOf(context);
+        await move(
+          Offset(
+            (d == left ? -1 : 1) * (screen.width + width) / 1.45,
+            offset.dy * .75 - 36,
+          ),
+          velocity: velocity,
+        );
+      }
       if (mounted && widget.cards.firstOrNull?.key == card) {
         await widget.commit(d);
       }
@@ -165,21 +275,24 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     } catch (_) {
       if (mounted) {
         say(context, 'Could not save. Try again.');
+        fill = flight = stackAdvance = 0;
         await move(Offset.zero, spring: true);
       }
     } finally {
       if (mounted) {
+        favouritePull.value = 0;
         setState(() {
+          fill = flight = stackAdvance = 0;
           offset = Offset.zero;
-          busy = false;
+          committing = false;
         });
       }
     }
   }
 
   Future<void> undo() async {
-    if (busy || dragging || widget.undo == null) return;
-    busy = true;
+    if (committing || rebounding || dragging || widget.undo == null) return;
+    committing = true;
     try {
       await widget.undo!();
       if (!mounted) return;
@@ -191,71 +304,138 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     } catch (_) {
       if (mounted) say(context, 'Could not undo this action.');
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => committing = false);
     }
   }
 
-  Widget action(Decision? d) {
+  Widget action(Decision? d, [double heart = 0]) {
     final color = d == null ? context.ink.text : tint(d);
     final secondary = d == null || d == Decision.star;
     final size = secondary ? 50.0 : 60.0;
-    return IconButton(
-      tooltip: d == null ? 'Undo' : label(d),
-      onPressed: d == null
-          ? (widget.undo == null ? null : undo)
-          : () {
-              if (!dragging) complete(d);
-            },
-      style: IconButton.styleFrom(
-        backgroundColor: secondary
-            ? context.ink.surface
-            : color.withValues(alpha: .13),
-        foregroundColor: color,
-        minimumSize: Size.square(size),
-        side: BorderSide(
-          color: secondary ? context.ink.line : color.withValues(alpha: .35),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 62,
+          child: Center(
+            child: Transform.scale(
+              scale: context.still ? 1 : 1 + .14 * heart,
+              child: IconButton(
+                tooltip: d == null ? 'Undo' : label(d),
+                onPressed: d == null
+                    ? (widget.undo == null ? null : undo)
+                    : () {
+                        if (!dragging) complete(d);
+                      },
+                style: IconButton.styleFrom(
+                  backgroundColor: switch (d) {
+                    null => context.ink.surface,
+                    Decision.keep => context.ink.leaf,
+                    Decision.trash => context.ink.blush,
+                    Decision.star => color.withValues(alpha: .12),
+                  },
+                  foregroundColor: color,
+                  minimumSize: Size.square(size),
+                  side: BorderSide(
+                    color: d == null
+                        ? context.ink.line
+                        : color.withValues(alpha: secondary ? 0.4 : .9),
+                    width: secondary ? 1 : 1.6,
+                  ),
+                ),
+                icon: d == Decision.star
+                    ? Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(
+                            LucideIcons.heart,
+                            size: 22,
+                            color: color.withValues(alpha: 1 - heart),
+                          ),
+                          Icon(
+                            Icons.favorite,
+                            size: 23,
+                            color: color.withValues(alpha: heart),
+                          ),
+                        ],
+                      )
+                    : Icon(
+                        d == null ? LucideIcons.undo2 : icon(d),
+                        size: secondary ? 22 : 27,
+                      ),
+              ),
+            ),
+          ),
         ),
-      ),
-      icon: Icon(
-        d == null ? LucideIcons.undo2 : icon(d),
-        size: secondary ? 22 : 27,
-      ),
+        const SizedBox(height: 5),
+        ExcludeSemantics(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              d == null
+                  ? 'Undo'
+                  : d == Decision.trash
+                  ? 'Delete'
+                  : label(d),
+              style: style(13, 500, context.ink.muted),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final hint = offset.distance < 12
+    final hint = fill > 0
+        ? Decision.star
+        : offset.distance < 12 || rebounding
         ? null
         : direction(offset * 12, Offset.zero, width, widget.reverse);
-    final progress = (offset.distance / (width * .92)).clamp(0.0, 1.0);
+    final progress = fill > 0
+        ? stackAdvance
+        : (offset.distance / (width * .92)).clamp(0.0, 1.0);
+    final caption = SizedBox(
+      height: 34,
+      child: Center(
+        child: AnimatedSwitcher(
+          duration: Duration(milliseconds: context.still ? 0 : 120),
+          child: hint == null
+              ? Text(
+                  widget.caption,
+                  key: const ValueKey('caption'),
+                  style: style(
+                    14,
+                    520,
+                    widget.open == null ? context.ink.lime : context.ink.muted,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                )
+              : Row(
+                  key: ValueKey(hint),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon(hint), size: 18, color: tint(hint)),
+                    space,
+                    Text(
+                      label(hint),
+                      style: style(
+                        16,
+                        680,
+                        hint == Decision.trash
+                            ? context.ink.dangerText
+                            : tint(hint),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
     return Column(
       children: [
-        SizedBox(
-          height: 34,
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: Duration(milliseconds: context.still ? 0 : 120),
-              child: hint == null
-                  ? Text(
-                      widget.caption,
-                      key: const ValueKey('caption'),
-                      style: style(14, 520, context.ink.muted),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : Row(
-                      key: ValueKey(hint),
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(icon(hint), size: 18, color: tint(hint)),
-                        space,
-                        Text(label(hint), style: style(16, 680, tint(hint))),
-                      ],
-                    ),
-            ),
-          ),
-        ),
+        if (widget.open == null) caption,
         Expanded(
           child: LayoutBuilder(
             builder: (context, box) {
@@ -271,17 +451,16 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                   button: widget.open != null,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: busy ? null : widget.open,
-                    onPanStart: (_) {
-                      if (!busy) {
-                        dragKey = widget.cards.first.key;
-                        favouriteThreshold = false;
-                        dragging = true;
-                      }
+                    onTap: committing ? null : widget.open,
+                    onPanDown: (_) {
+                      if (rebounding) grab();
                     },
+                    onPanStart: (_) => grab(),
                     onPanUpdate: (e) {
-                      if (!dragging || busy) return;
-                      setState(() => offset += e.delta);
+                      if (!dragging || committing) return;
+                      pull += e.delta;
+                      setState(() => offset = resisted(pull));
+                      favouritePull.value = upwardPull(pull);
                       final reached =
                           direction(
                             offset,
@@ -301,10 +480,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                     onPanEnd: (e) {
                       if (dragging) {
                         final v = e.velocity.pixelsPerSecond;
-                        complete(
-                          direction(offset, v, width, widget.reverse),
-                          v.distance,
-                        );
+                        complete(direction(pull, v, width, widget.reverse), v);
                       }
                     },
                     child: SizedBox(
@@ -326,6 +502,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
           ),
         ),
         const SizedBox(height: 8),
+        if (widget.open != null) caption,
         controls,
         gap,
       ],
@@ -337,68 +514,185 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
-        action(null),
-        action(left),
-        action(Decision.star),
-        action(right),
+        Expanded(child: action(null)),
+        Expanded(child: action(left)),
+        Expanded(
+          child: ValueListenableBuilder<double>(
+            valueListenable: favouritePull,
+            builder: (_, value, _) => action(Decision.star, value),
+          ),
+        ),
+        Expanded(child: action(right)),
       ],
     ),
   );
 
   Widget _card(int i, double progress, Decision? hint) {
-    final depth = math.max(0.0, i - progress);
+    final depth = i == 0 ? 0.0 : i - progress;
     final drag = i == 0 ? offset : Offset.zero;
     final ratio = (drag.dx / width).clamp(-1.0, 1.0);
     final lift = (drag.distance / width * 3).clamp(0.0, 1.0);
     final motionScale = context.still ? 0.0 : 1.0;
-    final scale = 1 - depth * .017 + lift * .045 * motionScale;
+    final saving = i == 0 && fill > 0;
+    final scale = saving
+        ? 1 + .045 * releaseLift * (1 - fill) + .04 * fill - .18 * flight
+        : 1 - depth * .017 + lift * .045 * motionScale;
+    final axis = rebounding ? reboundStart : drag;
+    final horizontal = axis.dx.abs() >= axis.dy.abs();
+    final reversed = axis.dx * drag.dx + axis.dy * drag.dy < 0;
+    final strain = (drag.distance / (width * .28)).clamp(0.0, 1.0);
+    final stretch = (dragging || rebounding || saving)
+        ? motionScale * strain * (reversed ? -.035 : .035) * (1 - fill)
+        : 0.0;
+    final gold = context.ink.gold;
+    final anticipation = favouritePull.value;
+    final border = saving
+        ? 1.0
+        : hint == Decision.star || rebounding
+        ? anticipation
+        : lift;
     final matrix = Matrix4.identity()
       ..setEntry(3, 2, .00135 * motionScale)
       ..rotateZ(depth * .078 + ratio * .14 * motionScale)
       ..rotateY(-ratio * .36 * motionScale)
-      ..scaleByDouble(scale, scale, 1, 1);
+      ..scaleByDouble(
+        scale * (1 + (horizontal ? stretch : -stretch * .6)),
+        scale * (1 + (horizontal ? -stretch * .6 : stretch)),
+        1,
+        1,
+      );
     return Transform.translate(
       key: ValueKey(widget.cards[i].key ?? i),
       offset: drag,
-      child: Transform(
-        alignment: Alignment.center,
-        transform: matrix,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(32),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: .19),
-                offset: Offset(0, 8 + 9 * lift),
-                blurRadius: 18 + lift * 12,
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(32),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                RepaintBoundary(child: widget.cards[i]),
-                if (i > 0)
-                  ColoredBox(
-                    color: Colors.black.withValues(alpha: depth * .15),
-                  ),
-                if (i == 0 && hint != null)
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(32),
-                      border: Border.all(
-                        width: 3,
-                        color: tint(hint).withValues(alpha: lift),
+      child: Opacity(
+        opacity: saving ? 1 - flight : 1,
+        child: Transform(
+          alignment: Alignment.center,
+          transform: matrix,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(32),
+              boxShadow: [
+                BoxShadow(
+                  color: context.ink.scrim.withValues(alpha: .19),
+                  offset: Offset(0, 8 + 9 * lift),
+                  blurRadius: 18 + lift * 12,
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(32),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(child: widget.cards[i]),
+                  if (i > 0)
+                    ColoredBox(
+                      color: context.ink.scrim.withValues(
+                        alpha: math.max(0.0, depth) * .15,
                       ),
                     ),
-                  ),
-              ],
+                  if (saving) ...[
+                    CustomPaint(painter: _GoldWash(fill, gold)),
+                    Center(
+                      child: Transform.scale(
+                        scale: .72 + .28 * fill,
+                        child: Icon(
+                          Icons.favorite,
+                          size: width * .27,
+                          color: gold.withValues(alpha: fill),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (i == 0 && (hint != null || anticipation > 0))
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(32),
+                        border: Border.all(
+                          width: 3,
+                          color: tint(
+                            hint ?? Decision.star,
+                          ).withValues(alpha: border),
+                        ),
+                      ),
+                    ),
+
+                  if (i == 0 && !context.still && !saving)
+                    Positioned(
+                      top: 18,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: AnimatedSwitcher(
+                          duration: context.motion,
+                          reverseDuration: const Duration(milliseconds: 110),
+                          transitionBuilder: _badgeTransition,
+                          child: favouriteThreshold
+                              ? CircleAvatar(
+                                  radius: 22,
+                                  backgroundColor: context.ink.scrim,
+                                  child: Icon(
+                                    Icons.favorite,
+                                    color: gold,
+                                    size: 27,
+                                  ),
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  static Widget _badgeTransition(Widget child, Animation<double> animation) =>
+      AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (_, badge) {
+          final t = animation.value;
+          final leaving = animation.status == AnimationStatus.reverse;
+          return Opacity(
+            opacity: t,
+            child: Transform.scale(
+              scale: leaving ? .7 + .3 * t : 1 + .25 * math.sin(math.pi * t),
+              child: badge,
+            ),
+          );
+        },
+      );
+}
+
+class _GoldWash extends CustomPainter {
+  const _GoldWash(this.progress, this.gold);
+  final double progress;
+  final Color gold;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    final inset = size.shortestSide * .5 * progress;
+    final wash = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(bounds);
+    if (progress < 1) {
+      wash.addRRect(
+        RRect.fromRectAndRadius(
+          bounds.deflate(inset),
+          const Radius.circular(32),
+        ),
+      );
+    }
+    canvas.drawPath(wash, Paint()..color = gold.withValues(alpha: .30));
+  }
+
+  @override
+  bool shouldRepaint(_GoldWash old) =>
+      old.progress != progress || old.gold != gold;
 }

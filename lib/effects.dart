@@ -224,16 +224,37 @@ class _DeletionStatusState extends State<DeletionStatus>
             ),
             if (widget.done && result.count > 0) ...[
               gap,
-              Text(result.weight, style: style(34, 760, context.ink.lime)),
-              Text('${result.types} deleted', textAlign: TextAlign.center),
-              if (delta != null)
-                Text(
-                  'Device free space change · ${delta < 0 ? "−" : "+"}${bytes(delta.abs())}',
-                  textAlign: TextAlign.center,
+
+              SizedBox(
+                width: double.infinity,
+                child: Panel(
+                  radius: 24,
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
+                    children: [
+                      Text(
+                        result.weight,
+                        style: style(38, 760, context.ink.lime),
+                      ),
+                      Text(
+                        '${result.types} deleted',
+                        textAlign: TextAlign.center,
+                      ),
+                      if (delta != null) ...[
+                        gap,
+                        Pill(
+                          'Device free space · ${delta < 0 ? "−" : "+"}${bytes(delta.abs())}',
+                          lime: true,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
+              ),
               gap,
-              const Text(
+              Text(
                 'System trash and other activity can affect available space.',
+                style: style(14, 460, context.ink.muted),
                 textAlign: TextAlign.center,
               ),
             ],

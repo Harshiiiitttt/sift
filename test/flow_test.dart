@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:sift/deck.dart';
+import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/effects.dart';
 import 'package:sift/totals.dart';
@@ -47,6 +49,109 @@ class TutorialGallery extends Gallery {
 }
 
 void main() {
+  for (final still in [false, true]) {
+    testWidgets(
+      'Tutorial finishes after three swipes (reduce motion: $still)',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final s = (await tester.runAsync(() async {
+          sqfliteFfiInit();
+          return Sift.open(
+            factory: databaseFactoryFfi,
+            gallery: TutorialGallery(),
+          );
+        }))!;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [siftProvider.overrideWith((ref) => s)],
+            child: MaterialApp(
+              theme: InkSet.dark.theme(),
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: const Size(390, 844),
+                  disableAnimations: still,
+                ),
+                child: const Welcome(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 1300));
+        await tester.pumpAndSettle();
+
+        int cardCount() => tester.widget<Deck>(find.byType(Deck)).cards.length;
+        Finder card(int index) => find.descendant(
+          of: find.byType(Deck),
+          matching: find.byKey(ValueKey(index)),
+        );
+        expect(cardCount(), 3);
+        expect(find.text('1 / 3'), findsOneWidget);
+        await tester.drag(card(0), const Offset(180, 0));
+        await tester.pumpAndSettle();
+        expect(cardCount(), 2);
+        expect(find.text('Swipe left to mark for deletion'), findsOneWidget);
+        expect(find.text('2 / 3'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Undo'));
+        await tester.pumpAndSettle();
+        expect(cardCount(), 3);
+        expect(find.text('Swipe right to keep'), findsOneWidget);
+        await tester.drag(card(0), const Offset(180, 0));
+        await tester.pumpAndSettle();
+        await tester.drag(card(1), const Offset(-180, 0));
+        await tester.pumpAndSettle();
+        expect(cardCount(), 1);
+        expect(find.text('3 / 3'), findsOneWidget);
+        expect(find.text('Swipe up to favourite'), findsOneWidget);
+
+        await tester.drag(card(2), const Offset(0, -180));
+        if (still) {
+          await tester.pump();
+        } else {
+          // The final fling and any completion beat must finish automatically.
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text('Your gallery stays\non your phone.'), findsOneWidget);
+        expect(find.byType(Deck), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(s.db.close);
+      },
+    );
+  }
+
+  for (final action in ['Skip', 'Continue']) {
+    testWidgets('Tutorial $action opens privacy mid-deck', (tester) async {
+      final s = (await tester.runAsync(() async {
+        sqfliteFfiInit();
+        return Sift.open(
+          factory: databaseFactoryFfi,
+          gallery: TutorialGallery(),
+        );
+      }))!;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [siftProvider.overrideWith((ref) => s)],
+          child: MaterialApp(theme: InkSet.dark.theme(), home: const Welcome()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 1300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Keep'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+      expect(find.text('Your gallery stays\non your phone.'), findsOneWidget);
+      expect(find.byType(Deck), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(s.db.close);
+    });
+  }
+
   testWidgets('reduced motion reports only verified deletions', (tester) async {
     final list = [TutorialImage(0), TutorialImage(1)];
     Future<void> show(int count, bool done) async {

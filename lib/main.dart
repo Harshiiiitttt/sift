@@ -184,14 +184,47 @@ class Welcome extends ConsumerStatefulWidget {
 }
 
 class _WelcomeState extends ConsumerState<Welcome> {
+  static const samples = ['coast', 'city', 'bridge'];
   int page = 0, trial = 0;
   bool asking = false;
+  Timer? tutorialFinish;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && context.still) setState(() => page = 1);
     });
+  }
+
+  @override
+  void dispose() {
+    tutorialFinish?.cancel();
+    super.dispose();
+  }
+
+  void showPrivacy() {
+    tutorialFinish?.cancel();
+    if (!mounted || page != 1) return;
+    setState(() => page = 2);
+  }
+
+  Future<void> advanceTutorial(Decision _) async {
+    if (!mounted || page != 1 || trial >= samples.length) return;
+    setState(() => trial++);
+    if (trial < samples.length) return;
+
+    // Deck commits after the fling finishes. Remove it before fading to
+    // privacy so the final photo cannot reappear during the transition.
+    if (context.still) {
+      showPrivacy();
+    } else {
+      tutorialFinish = Timer(const Duration(milliseconds: 350), showPrivacy);
+    }
+  }
+
+  Future<void> undoTutorial() async {
+    if (!mounted || page != 1 || trial == 0 || trial >= samples.length) return;
+    setState(() => trial--);
   }
 
   Future<void> enter(bool ask) async {
@@ -205,7 +238,6 @@ class _WelcomeState extends ConsumerState<Welcome> {
 
   @override
   Widget build(BuildContext context) {
-    const samples = ['coast', 'city', 'bridge'];
     final s = ref.watch(siftProvider);
     final splash = Column(
       mainAxisSize: MainAxisSize.min,
@@ -241,6 +273,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
             1 => Column(
               key: const ValueKey(1),
               children: [
+                gap,
                 Padding(
                   padding: gutter,
                   child: Row(
@@ -249,8 +282,13 @@ class _WelcomeState extends ConsumerState<Welcome> {
                       space,
                       Text('Sift', style: style(24, 720)),
                       const Spacer(),
-                      TextButton(
-                        onPressed: () => setState(() => page = 2),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.ink.soft,
+                          foregroundColor: context.ink.text,
+                          minimumSize: const Size(72, 44),
+                        ),
+                        onPressed: showPrivacy,
                         child: const Text('Skip'),
                       ),
                     ],
@@ -261,34 +299,49 @@ class _WelcomeState extends ConsumerState<Welcome> {
                   Text('Swipe. Sort. Sift.', style: style(30, 740)),
                   const SizedBox(height: 6),
                 ],
+                Text(
+                  '${(trial + 1).clamp(1, samples.length)} / ${samples.length}',
+                  style: style(13, 550, context.ink.muted),
+                  semanticsLabel:
+                      'Tutorial step ${(trial + 1).clamp(1, samples.length)} of ${samples.length}',
+                ),
                 Expanded(
-                  child: Deck(
-                    cards: [
-                      for (int i = 0; i < 3; i++)
-                        Image.asset(
-                          'assets/${samples[(i + trial) % 3]}.jpg',
-                          fit: BoxFit.cover,
-                          key: ValueKey(i + trial),
+                  child: trial == samples.length
+                      ? Center(
+                          child: Icon(
+                            LucideIcons.circleCheck,
+                            color: context.ink.lime,
+                            size: 56,
+                            semanticLabel: 'Tutorial complete',
+                          ),
+                        )
+                      : Deck(
+                          cards: [
+                            for (int i = trial; i < samples.length; i++)
+                              Image.asset(
+                                'assets/${samples[i]}.jpg',
+                                fit: BoxFit.cover,
+                                key: ValueKey(i),
+                              ),
+                          ],
+                          caption: switch (trial) {
+                            0 => 'Swipe right to keep',
+                            1 => 'Swipe left to mark for deletion',
+                            2 => 'Swipe up to favourite',
+                            _ => '',
+                          },
+                          undo: trial > 0 && trial < samples.length
+                              ? undoTutorial
+                              : null,
+                          commit: advanceTutorial,
+                          haptics: s.flag('haptic', true),
                         ),
-                    ],
-                    caption: switch (trial) {
-                      0 => 'Swipe right to keep',
-                      1 => 'Swipe left to mark for deletion',
-                      2 => 'Swipe up to favourite',
-                      _ => 'Try another swipe or continue',
-                    },
-                    undo: trial > 0
-                        ? () async => setState(() => trial--)
-                        : null,
-                    commit: (d) async => setState(() => trial++),
-                    haptics: s.flag('haptic', true),
-                  ),
                 ),
                 Padding(
                   padding: gutter,
                   child: MainButton(
                     'Continue',
-                    () => setState(() => page = 2),
+                    showPrivacy,
                     icon: LucideIcons.arrowRight,
                   ),
                 ),
@@ -300,29 +353,57 @@ class _WelcomeState extends ConsumerState<Welcome> {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(26),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      LucideIcons.lockKeyhole,
-                      color: context.ink.lime,
-                      size: 46,
+                    Panel(
+                      radius: 32,
+                      padding: const EdgeInsets.all(26),
+                      child: Icon(
+                        LucideIcons.lockKeyhole,
+                        color: context.ink.lime,
+                        size: 47,
+                      ),
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 25),
                     Text(
                       'Your gallery stays\non your phone.',
-                      style: style(33, 740),
+                      textAlign: TextAlign.center,
+                      style: style(32, 740),
                     ),
                     gap,
                     Text(
-                      'Sift works offline. No account, uploads or ads. Choose the photos and videos you want to organise.',
-                      style: style(16, 460, context.ink.muted),
+                      'Sift works offline. No accounts, uploads, or ads.',
+                      textAlign: TextAlign.center,
+                      style: style(16, 470, context.ink.muted),
                     ),
+                    const SizedBox(height: 28),
+                    for (final e in [
+                      (LucideIcons.shieldCheck, '100% on-device'),
+                      (LucideIcons.circleCheck, 'Safe deletion review'),
+                      (LucideIcons.sparkles, 'Smart duplicate & blur scans'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Panel(
+                          radius: 18,
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              Icon(e.$1, color: context.ink.lime, size: 22),
+                              space,
+                              Expanded(
+                                child: Text(e.$2, style: style(16, 540)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     gap,
                     Text(
-                      'Swiping left only marks an item. You can restore it at any time before you confirm deletion.',
-                      style: style(16, 460, context.ink.muted),
+                      'Swipe left to mark an item. Restore it any time before confirming deletion.',
+                      textAlign: TextAlign.center,
+                      style: style(14, 460, context.ink.muted),
                     ),
-                    const SizedBox(height: 40),
+                    const SizedBox(height: 30),
                     MainButton(
                       'Choose gallery access',
                       asking ? null : () => enter(true),
@@ -358,18 +439,22 @@ class Gate extends ConsumerWidget {
     return SafeArea(
       child: Center(
         child: SingleChildScrollView(
-          child: Message(
-            'Choose your photos',
-            s.error ??
-                'Allow gallery access to start cleaning. Your choices and photos stay on this device.',
-            action: Column(
-              children: [
-                MainButton('Allow access', () => s.refresh(ask: true)),
-                TextButton(
-                  onPressed: PhotoManager.openSetting,
-                  child: const Text('Open system settings'),
-                ),
-              ],
+          padding: gutter,
+          child: Panel(
+            padding: EdgeInsets.zero,
+            child: Message(
+              'Choose your photos',
+              s.error ??
+                  'Allow gallery access to start cleaning. Your choices and photos stay on this device.',
+              action: Column(
+                children: [
+                  MainButton('Allow access', () => s.refresh(ask: true)),
+                  TextButton(
+                    onPressed: PhotoManager.openSetting,
+                    child: const Text('Open system settings'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

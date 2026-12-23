@@ -1,3 +1,5 @@
+import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -31,7 +33,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   Set<String>? album;
   String title = '', search = '', filter = 'All media', order = 'Newest';
   final grid = GlobalKey();
-  late final edge = createTicker(autoScroll);
+  late final Ticker edge;
+  @override
+  void initState() {
+    super.initState();
+    edge = createTicker(autoScroll);
+  }
+
   Offset? finger;
   int? anchor, last;
   bool adding = true;
@@ -262,187 +270,299 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       bottom: false,
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 10, 6),
-            child: Row(
-              children: [
-                if (album != null && !picking)
-                  IconButton(
-                    tooltip: 'Albums',
-                    icon: const Icon(LucideIcons.arrowLeft),
-                    onPressed: () => switchTab(Collection.albums),
-                  ),
-                Expanded(
-                  child: Text(
-                    picking
-                        ? '${selected.length} selected'
-                        : album == null
-                        ? 'Library'
-                        : title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(
-                      picking
-                          ? 15
-                          : album != null
-                          ? 21
-                          : 32,
-                      710,
-                    ),
-                  ),
-                ),
-                if (picking) ...[
-                  IconButton(
-                    tooltip: 'Select all visible',
-                    icon: const Icon(LucideIcons.listChecks),
-                    onPressed: () => setState(() {
-                      for (final m in items) {
-                        select(m, true);
-                      }
-                    }),
-                  ),
-                  IconButton(
-                    tooltip: 'Keep',
-                    icon: Icon(LucideIcons.check, color: context.ink.lime),
-                    onPressed: () => act(s, Decision.keep),
-                  ),
-                  IconButton(
-                    tooltip: removeStars ? 'Unfavourite' : 'Favourite',
-                    icon: Icon(
-                      removeStars ? Icons.favorite : LucideIcons.heart,
-                      color: context.ink.gold,
-                    ),
-                    onPressed: () => act(s, Decision.star),
-                  ),
-                  IconButton(
-                    tooltip: 'Mark for deletion',
-                    icon: Icon(LucideIcons.trash2, color: context.ink.coral),
-                    onPressed: () => act(s, Decision.trash),
-                  ),
-                  IconButton(
-                    tooltip: 'Cancel',
-                    icon: const Icon(LucideIcons.x),
-                    onPressed: () => setState(() {
-                      picking = false;
-                      totals = MediaTotals();
-                      selected.clear();
-                    }),
-                  ),
-                ] else if (!albums) ...[
-                  IconButton(
-                    tooltip: 'Grid size',
-                    onPressed: () =>
-                        s.set('grid', columns == 5 ? 2 : columns + 1),
-                    icon: const Icon(LucideIcons.layoutGrid),
-                  ),
-                  IconButton(
-                    tooltip: 'Sort',
-                    onPressed: () async {
-                      final result = await choose(context, 'Sort by', {
-                        'Newest': tab == Collection.reviewed
-                            ? 'Recently reviewed'
-                            : 'Newest first',
-                        'Oldest': 'Oldest first',
-                        'Largest': 'Largest first',
-                      }, current: order);
-                      if (mounted && result != null) {
-                        setState(() {
-                          reset();
-                          order = result;
-                        });
-                      }
-                    },
-                    icon: const Icon(LucideIcons.arrowUpDown),
-                  ),
-                  IconButton(
-                    tooltip: 'Filter media',
-                    onPressed: () async {
-                      final result = await choose(context, 'Show', {
-                        for (final f in [
-                          'All media',
-                          'Photos',
-                          'Videos',
-                          'Screenshots',
-                        ])
-                          f: f,
-                      }, current: filter);
-                      if (mounted && result != null) {
-                        setState(() {
-                          reset();
-                          filter = result;
-                        });
-                      }
-                    },
-                    icon: Icon(
-                      LucideIcons.listFilter,
-                      color: filter == 'All media' ? null : context.ink.lime,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (picking)
-            SizedBox(
-              height: 96,
-              child: Center(
-                child: Text(
-                  "${totals.types} · ${totals.weight}",
-                  textAlign: TextAlign.center,
-                  style: style(17, 680, context.ink.lime),
-                ),
-              ),
-            )
-          else ...[
-            Padding(
-              padding: gutter,
-              child: TextField(
-                controller: input,
-                onChanged: (value) => setState(() {
-                  reset();
-                  search = value.trim().toLowerCase();
-                }),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: context.ink.surface,
-                  border: OutlineInputBorder(
-                    borderSide: BorderSide.none,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  prefixIcon: const Icon(LucideIcons.search, size: 20),
-                  hintText: albums
-                      ? 'Search albums'
-                      : 'Search file, month or date',
-                  isDense: true,
-                ),
-              ),
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 15),
-              child: Row(
-                children: [
-                  for (final c in Collection.values)
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(36, 48),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              Visibility(
+                visible: !picking,
+                maintainState: true,
+                maintainAnimation: true,
+                maintainSize: true,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 14, 12),
+                      child: Row(
+                        children: [
+                          if (album != null)
+                            RoundButton(
+                              tooltip: 'Albums',
+                              icon: const Icon(LucideIcons.chevronLeft),
+                              onPressed: () => switchTab(Collection.albums),
+                            ),
+                          Expanded(
+                            child: Text(
+                              album == null ? 'Library' : title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style(album == null ? 32 : 21, 730),
+                            ),
+                          ),
+                          if (!albums) ...[
+                            RoundButton(
+                              tooltip: 'Grid size',
+                              onPressed: () =>
+                                  s.set('grid', columns == 5 ? 2 : columns + 1),
+                              icon: const Icon(LucideIcons.layoutGrid),
+                            ),
+                            RoundButton(
+                              tooltip: 'Sort',
+                              onPressed: () async {
+                                final result =
+                                    await choose(context, 'Sort by', {
+                                      'Newest': tab == Collection.reviewed
+                                          ? 'Recently reviewed'
+                                          : 'Newest first',
+                                      'Oldest': 'Oldest first',
+                                      'Largest': 'Largest first',
+                                    }, current: order);
+                                if (mounted && result != null) {
+                                  setState(() {
+                                    reset();
+                                    order = result;
+                                  });
+                                }
+                              },
+                              icon: const Icon(LucideIcons.arrowUpDown),
+                            ),
+                          ],
+                        ],
                       ),
-                      onPressed: () => switchTab(c),
-                      child: Text(
-                        c.label,
-                        style: style(
-                          13,
-                          600,
-                          c == tab ? context.ink.lime : context.ink.muted,
+                    ),
+                    Padding(
+                      padding: gutter,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: input,
+                              onChanged: (value) => setState(() {
+                                reset();
+                                search = value.trim().toLowerCase();
+                              }),
+                              decoration: InputDecoration(
+                                filled: true,
+                                fillColor: context.ink.surface,
+                                enabledBorder: OutlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: context.ink.line,
+                                  ),
+                                  borderRadius: BorderRadius.circular(30),
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(30),
+                                ),
+                                prefixIcon: const Icon(
+                                  LucideIcons.search,
+                                  size: 19,
+                                ),
+                                hintText: albums
+                                    ? 'Search albums'
+                                    : 'Search photos & albums',
+                                hintStyle: style(14, 460, context.ink.muted),
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (!albums) ...[
+                            const SizedBox(width: 8),
+                            RoundButton(
+                              dot: filter != "All media",
+                              tooltip: 'Filter media',
+                              onPressed: () async {
+                                final result = await choose(context, 'Show', {
+                                  for (final f in [
+                                    'All media',
+                                    'Photos',
+                                    'Videos',
+                                    'Screenshots',
+                                  ])
+                                    f: f,
+                                }, current: filter);
+                                if (mounted && result != null) {
+                                  setState(() {
+                                    reset();
+                                    filter = result;
+                                  });
+                                }
+                              },
+                              icon: Icon(
+                                LucideIcons.slidersHorizontal,
+                                color: filter == 'All media'
+                                    ? null
+                                    : context.ink.lime,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(20, 12, 12, 6),
+                      child: Row(
+                        children: [
+                          for (final c in Collection.values)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Semantics(
+                                selected: c == tab,
+                                button: true,
+                                child: InkWell(
+                                  customBorder: const StadiumBorder(),
+                                  onTap: () => switchTab(c),
+                                  child: AnimatedContainer(
+                                    duration: context.motion,
+                                    curve: Curves.easeOutCubic,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 13,
+                                      vertical: 11,
+                                    ),
+                                    decoration: ShapeDecoration(
+                                      shape: StadiumBorder(
+                                        side: BorderSide(
+                                          color: c == tab
+                                              ? context.ink.lime
+                                              : context.ink.line,
+                                        ),
+                                      ),
+                                      color: c == tab
+                                          ? context.ink.lime
+                                          : context.ink.surface,
+                                    ),
+                                    child: Text(
+                                      c.label,
+                                      style: style(
+                                        13,
+                                        550,
+                                        c == tab
+                                            ? context.ink.contrast
+                                            : context.ink.text,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (items.isNotEmpty)
+                      LayoutBuilder(
+                        builder: (context, box) => ListenableBuilder(
+                          listenable: scroll,
+                          builder: (context, _) {
+                            final step = (box.maxWidth + 3) / columns;
+                            final row =
+                                scroll.hasClients && scroll.position.hasPixels
+                                ? (scroll.offset / step).floor()
+                                : 0;
+                            final first =
+                                items[(row * columns).clamp(
+                                  0,
+                                  items.length - 1,
+                                )];
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                20,
+                                12,
+                                20,
+                                10,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  DateFormat.yMMMM().format(first.date),
+                                  style: style(18, 660),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+              if (picking)
+                Padding(
+                  padding: gutter,
+                  child: Panel(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 14,
+                      horizontal: 8,
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          '${selected.length} selected',
+                          style: style(18, 660),
+                        ),
+                        Text(
+                          '${totals.types} · ${totals.weight}',
+                          style: style(14, 540, context.ink.muted),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 4,
+                          children: [
+                            RoundButton(
+                              tooltip: 'Select all visible',
+                              icon: const Icon(LucideIcons.listChecks),
+                              onPressed: () => setState(() {
+                                for (final m in items) {
+                                  select(m, true);
+                                }
+                              }),
+                            ),
+                            RoundButton(
+                              tooltip: 'Keep',
+                              icon: Icon(
+                                LucideIcons.check,
+                                color: context.ink.lime,
+                              ),
+                              onPressed: () => act(s, Decision.keep),
+                            ),
+                            RoundButton(
+                              tooltip: removeStars
+                                  ? 'Unfavourite'
+                                  : 'Favourite',
+                              icon: Icon(
+                                removeStars
+                                    ? Icons.favorite
+                                    : LucideIcons.heart,
+                                color: context.ink.gold,
+                              ),
+                              onPressed: () => act(s, Decision.star),
+                            ),
+                            RoundButton(
+                              tooltip: 'Mark for deletion',
+                              icon: Icon(
+                                LucideIcons.trash2,
+                                color: context.ink.coral,
+                              ),
+                              onPressed: () => act(s, Decision.trash),
+                            ),
+                            RoundButton(
+                              tooltip: 'Cancel',
+                              icon: const Icon(LucideIcons.x),
+                              onPressed: () => setState(() {
+                                picking = false;
+                                totals = MediaTotals();
+                                selected.clear();
+                              }),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
           if (s.loading || loading) const LinearProgressIndicator(),
           Expanded(
             child: albums
@@ -523,10 +643,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                MediaTile(m, size: columns == 2 ? 560 : 320),
+                                MediaTile(
+                                  m,
+                                  radius: 9,
+                                  size: columns == 2 ? 560 : 320,
+                                ),
                                 if (active)
                                   DecoratedBox(
                                     decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(9),
                                       border: Border.all(
                                         color: context.ink.lime,
                                         width: 4,
@@ -537,19 +662,19 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                                     (state == Decision.star ||
                                         state == Decision.trash))
                                   Positioned(
-                                    left: 4,
+                                    right: 4,
                                     top: 4,
                                     child: CircleAvatar(
                                       radius: 12,
-                                      backgroundColor: Colors.black54,
+                                      backgroundColor: context.ink.scrim,
                                       child: Icon(
                                         state == Decision.star
-                                            ? LucideIcons.heart
+                                            ? Icons.favorite
                                             : LucideIcons.trash2,
                                         size: 15,
                                         color: state == Decision.star
-                                            ? InkSet.dark.gold
-                                            : InkSet.dark.coral,
+                                            ? context.ink.onMedia.gold
+                                            : context.ink.onMedia.coral,
                                       ),
                                     ),
                                   ),
@@ -561,7 +686,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                                       radius: 12,
                                       backgroundColor: active
                                           ? context.ink.lime
-                                          : Colors.black38,
+                                          : context.ink.scrim,
                                       child: Icon(
                                         active
                                             ? LucideIcons.check
@@ -569,7 +694,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                                         size: 18,
                                         color: active
                                             ? context.ink.contrast
-                                            : Colors.white,
+                                            : context.ink.onMedia.text,
                                       ),
                                     ),
                                   ),

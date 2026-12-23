@@ -140,7 +140,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
     if (m == null) {
       if (s.loading || searching) {
         return Scaffold(
-          appBar: AppBar(title: Text(r.label)),
+          appBar: AppBar(leading: backControl(context), title: Text(r.label)),
           body: Column(
             children: [
               const LinearProgressIndicator(),
@@ -163,7 +163,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
       }
       if (!s.access || s.error != null) {
         return Scaffold(
-          appBar: AppBar(),
+          appBar: AppBar(leading: backControl(context)),
           body: const Message(
             'Session paused',
             'Check gallery access to resume.',
@@ -194,27 +194,27 @@ class _SessionPageState extends ConsumerState<SessionPage> {
     }
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          tooltip: 'Save and exit',
-          icon: const Icon(LucideIcons.chevronLeft),
-          onPressed: () => context.pop(),
+        leading: Center(
+          child: RoundButton(
+            tooltip: 'Save and exit',
+            icon: const Icon(LucideIcons.chevronLeft),
+            onPressed: () => context.pop(),
+          ),
         ),
-        title: Text('${r.count + 1}  /  ${r.keys.length}'),
+        title: Pill('${r.count + 1}  /  ${r.keys.length}'),
         actions: [
-          IconButton(
+          RoundButton(
+            count: s.marked.count,
             tooltip: 'Review marked items',
             icon: const Icon(LucideIcons.trash2),
             onPressed: () => context.push('/pending'),
           ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(4),
+          preferredSize: const Size.fromHeight(5),
           child: Padding(
             padding: gutter,
-            child: LinearProgressIndicator(
-              value: r.count / r.keys.length,
-              minHeight: 3,
-            ),
+            child: Meter(r.count / r.keys.length, thickness: 5),
           ),
         ),
       ),
@@ -224,10 +224,9 @@ class _SessionPageState extends ConsumerState<SessionPage> {
             gap,
             Semantics(
               liveRegion: true,
-              child: Text(
+              child: Pill(
                 '${s.marked.count} marked · ${s.marked.weight} estimated savings',
-                style: style(14, 650, context.ink.coral),
-                textAlign: TextAlign.center,
+                danger: true,
               ),
             ),
             Expanded(
@@ -236,8 +235,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                   for (final item in next.take(3))
                     MediaTile(item, key: ValueKey(item.key), size: side),
                 ],
-                caption:
-                    '${DateFormat.yMMMd().format(m.date)}   ·   ${m.weight}',
+                caption: '${DateFormat.yMMMd().format(m.date)}  ·  ${m.weight}',
                 open: () => preview(context, m),
                 reverse: s.flag('reverse'),
                 haptics: s.flag('haptic', true),
@@ -291,10 +289,12 @@ class _CompletionState extends ConsumerState<Completion> {
           .whereType<Media>()
           .where((m) => s.states[m.key] == Decision.trash),
     );
-    Widget mark = Icon(
-      LucideIcons.circleCheck,
-      size: 64,
-      color: context.ink.lime,
+    Widget mark = Center(
+      child: Panel(
+        radius: 50,
+        padding: const EdgeInsets.all(18),
+        child: Icon(LucideIcons.circleCheck, size: 44, color: context.ink.lime),
+      ),
     );
     if (!context.still) {
       mark = mark
@@ -309,7 +309,7 @@ class _CompletionState extends ConsumerState<Completion> {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(24, 56, 24, 24),
+          padding: const EdgeInsets.fromLTRB(24, 30, 24, 24),
           children: [
             mark,
             gap,
@@ -334,29 +334,34 @@ class _CompletionState extends ConsumerState<Completion> {
               textAlign: TextAlign.center,
             ),
             gap,
-            for (final e in {
-              'Reviewed': '${r.count}',
-              'Kept': '${r.count - r.marked}',
-              'Favourited':
-                  '${r.actions.where((a) => a["decision"] == "star").length}',
-              'Marked during session': '${r.marked}',
+            GroupCard([
+              for (final e in {
+                'Reviewed': '${r.count}',
+                'Kept': '${r.count - r.marked}',
+                'Favourited':
+                    '${r.actions.where((a) => a["decision"] == "star").length}',
+                'Marked during session': '${r.marked}',
 
-              'Session time': clock(widget.seconds),
-            }.entries)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        e.key,
-                        style: style(15, 500, context.ink.muted),
+                'Session time': clock(widget.seconds),
+              }.entries)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          e.key,
+                          style: style(15, 500, context.ink.muted),
+                        ),
                       ),
-                    ),
-                    Text(e.value, style: style(17, 660)),
-                  ],
+                      Text(e.value, style: style(17, 660)),
+                    ],
+                  ),
                 ),
-              ),
+            ]),
             gap,
             if (s.canUndo(r))
               TextButton.icon(
@@ -377,10 +382,9 @@ class _CompletionState extends ConsumerState<Completion> {
                 icon: LucideIcons.trash2,
               ),
             gap,
-            MainButton(
-              'Start another session',
-              () => context.go('/clean'),
-              icon: LucideIcons.layers,
+            OutlinedButton(
+              onPressed: () => context.go('/clean'),
+              child: const Text('Start another session'),
             ),
             TextButton(
               onPressed: () => context.go('/home'),
@@ -422,8 +426,9 @@ class _PendingPageState extends ConsumerState<PendingPage> {
     final ok = await confirm(
       context,
       'Delete ${totals.types}?',
-      'Estimated savings · ${totals.weight}\n\nThis removes the selected originals from your gallery. Synced copies may also be affected. This can be permanent. System trash may delay space recovery.',
+      'This removes the selected originals from your gallery. Synced copies may also be affected. This can be permanent. System trash may delay space recovery.',
       'Delete',
+      savings: totals.weight,
     );
     if (!ok || !mounted || operation != null) return;
     setState(() {
@@ -479,7 +484,10 @@ class _PendingPageState extends ConsumerState<PendingPage> {
     return PopScope(
       canPop: !s.deleting,
       child: Scaffold(
-        appBar: AppBar(title: const Text('Review deletions')),
+        appBar: AppBar(
+          leading: backControl(context),
+          title: const Text('Review deletions'),
+        ),
         body: SafeArea(
           child: list.isEmpty
               ? const Message(
@@ -501,7 +509,7 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                                 style: style(20, 650),
                               ),
                             ),
-                            TextButton(
+                            OutlinedButton(
                               onPressed: () => setState(
                                 () => selected = count == list.length
                                     ? {}
@@ -518,13 +526,17 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                       ),
                       Expanded(
                         child: GridView.builder(
-                          padding: const EdgeInsets.all(8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 14,
+                          ),
                           itemCount: list.length,
                           gridDelegate:
-                              const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 175,
-                                mainAxisSpacing: 5,
-                                crossAxisSpacing: 5,
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                childAspectRatio: 1.16,
+                                mainAxisSpacing: 12,
+                                crossAxisSpacing: 12,
                               ),
                           itemBuilder: (context, i) {
                             final m = list[i];
@@ -534,7 +546,7 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                               children: [
                                 GestureDetector(
                                   onTap: () => preview(context, m),
-                                  child: MediaTile(m, radius: 8),
+                                  child: MediaTile(m, radius: 16),
                                 ),
                                 Positioned(
                                   top: 0,
@@ -550,13 +562,15 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                                       radius: 13,
                                       backgroundColor: active
                                           ? context.ink.coral
-                                          : Colors.black54,
+                                          : context.ink.scrim,
                                       child: Icon(
                                         active
                                             ? LucideIcons.check
                                             : LucideIcons.circle,
                                         size: 19,
-                                        color: Colors.white,
+                                        color: active
+                                            ? context.ink.contrast
+                                            : context.ink.onMedia.text,
                                       ),
                                     ),
                                   ),
@@ -568,12 +582,12 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                                     tooltip: 'Restore to kept',
                                     onPressed: () =>
                                         s.decide({m: Decision.keep}),
-                                    icon: const CircleAvatar(
+                                    icon: CircleAvatar(
                                       radius: 15,
-                                      backgroundColor: Colors.black54,
+                                      backgroundColor: context.ink.scrim,
                                       child: Icon(
                                         LucideIcons.undo2,
-                                        color: Colors.white,
+                                        color: context.ink.onMedia.text,
                                         size: 18,
                                       ),
                                     ),
@@ -586,25 +600,41 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                       ),
                       if (s.deleting || s.loading)
                         const LinearProgressIndicator(),
-                      gap,
-                      Text(
-                        '${totals.weight} estimated savings',
-                        textAlign: TextAlign.center,
-                        style: style(22, 720, context.ink.lime),
-                      ),
-                      Text(totals.types, textAlign: TextAlign.center),
-                      gap,
-                      Padding(
-                        padding: gutter,
-                        child: MainButton(
-                          'Delete selected ($count)',
-                          s.loading || count == 0
-                              ? null
-                              : () => remove(s, picked),
-                          danger: true,
+
+                      Dock(
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(totals.weight, style: style(18, 720)),
+                                  Text(
+                                    'estimated savings',
+                                    style: style(12, 480, context.ink.muted),
+                                  ),
+                                  Text(
+                                    totals.types,
+                                    style: style(12, 480, context.ink.muted),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            space,
+                            Expanded(
+                              flex: 4,
+                              child: MainButton(
+                                'Delete selected ($count)',
+                                s.loading || count == 0
+                                    ? null
+                                    : () => remove(s, picked),
+                                danger: true,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      gap,
                     ],
                   ),
                 ),

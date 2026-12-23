@@ -74,8 +74,8 @@ class MediaTile extends StatelessWidget {
               right: 6,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(6),
+                  color: context.ink.scrim,
+                  borderRadius: BorderRadius.circular(18),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -83,8 +83,8 @@ class MediaTile extends StatelessWidget {
                     vertical: 2,
                   ),
                   child: Text(
-                    '▶ ${clock(item.asset.duration)}',
-                    style: style(11, 650, Colors.white),
+                    clock(item.asset.duration),
+                    style: style(11, 650, context.ink.onMedia.text),
                   ),
                 ),
               ),
@@ -112,11 +112,11 @@ class FavouriteButton extends ConsumerWidget {
       tooltip: active ? 'Remove from favourites' : 'Add to favourites',
       icon: CircleAvatar(
         radius: 17,
-        backgroundColor: Colors.black54,
+        backgroundColor: context.ink.scrim,
         child: Icon(
           active ? Icons.favorite : Icons.favorite_border,
           size: 21,
-          color: active ? InkSet.dark.gold : Colors.white,
+          color: active ? context.ink.onMedia.gold : context.ink.onMedia.text,
         ),
       ),
       onPressed: () => ref.read(siftProvider).favourite([item], !active),
@@ -145,34 +145,101 @@ class _ViewerState extends State<Viewer> {
       data: InkSet.dark.theme(),
       child: Scaffold(
         backgroundColor: Colors.black,
+        extendBodyBehindAppBar: true,
         appBar: AppBar(
-          backgroundColor: Colors.black,
-          title: Text(DateFormat.yMMMd().format(m.date)),
+          backgroundColor: Colors.transparent,
+          leading: Center(
+            child: IconButton(
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+              onPressed: () => Navigator.maybePop(context),
+              icon: CircleAvatar(
+                radius: 19,
+                backgroundColor: context.ink.scrim,
+                child: Icon(
+                  LucideIcons.chevronLeft,
+                  color: context.ink.onMedia.text,
+                ),
+              ),
+            ),
+          ),
+          titleSpacing: 0,
+          title: DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: const StadiumBorder(),
+              color: context.ink.scrim,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  DateFormat.yMMMd().format(m.date),
+                  style: style(15, 620, context.ink.onMedia.text),
+                ),
+              ),
+            ),
+          ),
           actions: [
             FavouriteButton(m),
             IconButton(
               tooltip: 'File information',
-              icon: const Icon(LucideIcons.info),
+              icon: CircleAvatar(
+                radius: 18,
+                backgroundColor: context.ink.scrim,
+                child: Icon(
+                  LucideIcons.info,
+                  size: 20,
+                  color: context.ink.onMedia.text,
+                ),
+              ),
               onPressed: () => showModalBottomSheet(
                 context: context,
+                sheetAnimationStyle: context.transition,
+                useSafeArea: true,
                 builder: (c) => SafeArea(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: gutter,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(m.title, style: style(19, 650)),
-                        gap,
-                        Text(DateFormat.yMMMMd().add_jm().format(m.date)),
-                        gap,
+                        Text(m.title, style: style(22, 710)),
+                        const SizedBox(height: 6),
                         Text(
-                          '${m.asset.width} × ${m.asset.height}  ·  ${m.weight}${m.video ? '  ·  ${clock(m.asset.duration)}' : ''}',
+                          DateFormat.yMMMMd().add_jm().format(m.date),
+                          style: style(14, 480, c.ink.muted),
                         ),
                         gap,
-                        if (m.asset.relativePath != null)
-                          Text(m.asset.relativePath!),
+                        Wrap(
+                          spacing: 9,
+                          runSpacing: 8,
+                          children: [
+                            Pill('${m.asset.width} × ${m.asset.height}'),
+                            Pill(m.weight),
+                            if (m.video) Pill(clock(m.asset.duration)),
+                          ],
+                        ),
                         gap,
+                        if (m.asset.relativePath != null) ...[
+                          const Divider(),
+                          gap,
+                          Row(
+                            children: [
+                              Icon(
+                                LucideIcons.folder,
+                                color: c.ink.muted,
+                                size: 19,
+                              ),
+                              space,
+                              Expanded(
+                                child: Text(
+                                  m.asset.relativePath!,
+                                  style: style(14, 500, c.ink.muted),
+                                ),
+                              ),
+                            ],
+                          ),
+                          gap,
+                        ],
                       ],
                     ),
                   ),
@@ -182,6 +249,7 @@ class _ViewerState extends State<Viewer> {
           ],
         ),
         body: SafeArea(
+          top: false,
           child: FutureBuilder<File?>(
             future: file,
             builder: (context, snap) {

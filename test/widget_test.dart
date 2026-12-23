@@ -78,6 +78,106 @@ void main() {
     await tester.pumpAndSettle();
     expect(decisions, [Decision.trash]);
   });
+  testWidgets('aborted drags overshoot, settle, and allow a mid-return grab', (
+    tester,
+  ) async {
+    final decisions = <Decision>[];
+    const key = Key('elastic');
+    final card = find.byKey(key);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: InkSet.dark.theme(),
+        home: Scaffold(
+          body: Deck(
+            cards: const [ColoredBox(key: key, color: Colors.blue)],
+            caption: 'Photo',
+            commit: (d) async => decisions.add(d),
+          ),
+        ),
+      ),
+    );
+    final origin = tester.getCenter(card);
+    for (final axis in const [Offset(-1, 0), Offset(1, 0), Offset(0, -1)]) {
+      double displacement() {
+        final delta = tester.getCenter(card) - origin;
+        return delta.dx * axis.dx + delta.dy * axis.dy;
+      }
+
+      final gesture = await tester.startGesture(origin);
+      await gesture.moveBy(axis * 30);
+      await gesture.moveBy(axis * 48);
+      await tester.pump();
+      expect(displacement(), greaterThan(30));
+      await gesture.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 165));
+      expect(displacement(), lessThan(-2));
+      final grabbed = tester.getCenter(card);
+      final second = await tester.startGesture(grabbed);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect((tester.getCenter(card) - grabbed).distance, lessThan(1));
+      await second.moveBy(axis * 30);
+      await second.moveBy(axis * 45);
+      await tester.pump();
+      expect(displacement(), greaterThan(15));
+      await second.up();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(card), origin);
+      expect(decisions, isEmpty);
+    }
+  });
+
+  for (final still in [false, true]) {
+    testWidgets('favourite commits once after lift (reduce motion: $still)', (
+      tester,
+    ) async {
+      final decisions = <Decision>[];
+      const key = Key('favourite');
+      final card = find.byKey(key);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: InkSet.dark.theme(),
+          home: Scaffold(
+            body: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(800, 600),
+                disableAnimations: still,
+              ),
+              child: Deck(
+                cards: const [
+                  ColoredBox(key: key, color: Colors.blue),
+                  ColoredBox(key: Key('next'), color: Colors.green),
+                ],
+                caption: 'Photo',
+                commit: (d) async => decisions.add(d),
+              ),
+            ),
+          ),
+        ),
+      );
+      final origin = tester.getCenter(card);
+      final gesture = await tester.startGesture(origin);
+      await gesture.moveBy(const Offset(0, -30));
+      await gesture.moveBy(const Offset(0, -110));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(find.byType(CircleAvatar), still ? findsNothing : findsOneWidget);
+      await gesture.up();
+      await tester.pump();
+      if (!still) {
+        await tester.pump(const Duration(milliseconds: 150));
+        final lifted = tester.getCenter(card);
+        expect(lifted.dy, lessThan(origin.dy));
+        expect(decisions, isEmpty);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.getCenter(card).dy, lessThan(lifted.dy));
+        expect(decisions, isEmpty);
+        await tester.pumpAndSettle();
+      }
+      expect(decisions, [Decision.star]);
+      expect(tester.getCenter(card), origin);
+    });
+  }
   testWidgets('custom bar handles interrupted tab transitions at small width', (
     tester,
   ) async {

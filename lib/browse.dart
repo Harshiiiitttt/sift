@@ -23,244 +23,257 @@ class HomePage extends ConsumerWidget {
     final colors = context.ink;
     final videos = s.videos;
     final r = s.unfinished.firstOrNull;
-    final pending = s.pending;
+    final pending = s.marked;
     final covers = (r == null ? s.media : s.upcoming(r)).take(3).toList();
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: s.refresh,
-        child: ListView(
-          key: const PageStorageKey('home'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 22),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 12, 4),
-              child: Row(
-                children: [
-                  const Mark(size: 38),
-                  const SizedBox(width: 7),
-                  Text('Sift', style: style(30, 760)),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: 'Statistics',
-                    onPressed: () => context.push('/stats'),
-                    icon: const Icon(LucideIcons.chartNoAxesColumn),
-                  ),
-                  IconButton(
-                    tooltip: 'Pending deletions',
-                    onPressed: () => context.push('/pending'),
-                    icon: Badge(
-                      isLabelVisible: pending.isNotEmpty,
-                      label: Text('${pending.length}'),
-                      backgroundColor: colors.coral,
-                      textColor: colors.contrast,
-                      child: const Icon(LucideIcons.trash2),
+    // Offstage tabs can resume before Flutter's inherited text colors settle.
+    return Material(
+      color: colors.bg,
+      animationDuration: Duration.zero,
+      textStyle: style(14, 500, colors.text),
+      child: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: s.refresh,
+          child: ListView(
+            key: const PageStorageKey('home'),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 22),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 16, 12),
+                child: Row(
+                  children: [
+                    const Mark(size: 38),
+                    const SizedBox(width: 7),
+                    Text('Sift', style: style(30, 760, colors.text)),
+                    const Spacer(),
+                    RoundButton(
+                      tooltip: 'Statistics',
+                      onPressed: () => context.push('/stats'),
+                      icon: const Icon(LucideIcons.chartColumn),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (s.loading) const LinearProgressIndicator(),
-            if (s.permission == PermissionState.limited)
-              ListTile(
-                title: const Text('Limited gallery access'),
-                trailing: TextButton(
-                  onPressed: () async {
-                    await PhotoManager.presentLimited(type: RequestType.common);
-                    await s.refresh();
-                  },
-                  child: const Text('Manage'),
+                    _PendingButton(s),
+                  ],
                 ),
               ),
-            if (s.media.isEmpty && !s.loading && s.permission != null)
-              const Message(
-                'No media found',
-                'Add photos or videos to your gallery or change your selection in Settings.',
-              ),
-            Padding(
-              padding: gutter,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  gap,
-                  Text(
-                    s.loading && s.media.isEmpty
-                        ? '…'
-                        : '${bytes(s.totalBytes)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
-                    style: style(43, 690),
+              if (s.loading) const LinearProgressIndicator(),
+              if (s.permission == PermissionState.limited)
+                ListTile(
+                  title: Text(
+                    'Limited gallery access',
+                    style: style(15, 550, colors.text),
                   ),
-                  Text(
-                    s.loading && s.media.isEmpty
-                        ? 'Opening gallery…'
-                        : '${s.media.length - videos} photos   ·   $videos videos${s.loading
-                              ? "   ·   Updating"
-                              : s.unknownSizes > 0
-                              ? "   ·   Some sizes unknown"
-                              : ""}',
-                    style: style(14, 480, colors.muted),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await PhotoManager.presentLimited(
+                        type: RequestType.common,
+                      );
+                      await s.refresh();
+                    },
+                    child: Text('Manage', style: style(14, 600, colors.lime)),
                   ),
-                  const SizedBox(height: 24),
-                  Row(
+                ),
+              if (s.media.isEmpty && !s.loading && s.permission != null)
+                const Message(
+                  'No media found',
+                  'Add photos or videos to your gallery or change your selection in Settings.',
+                ),
+
+              Padding(
+                padding: gutter,
+                child: Panel(
+                  radius: 28,
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              r == null ? 'Daily goal' : 'Continue sifting',
-                              style: style(20, 680),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              r?.label ??
-                                  '${s.today} of ${s.goal} reviewed today',
-                              style: style(14, 500, colors.muted),
-                            ),
-                            gap,
-                            LinearProgressIndicator(
-                              value: r == null
-                                  ? math.min(1, s.today / s.goal)
-                                  : r.count / r.keys.length,
-                            ),
-                            if (r != null) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                '${r.count} of ${r.keys.length}  ·  Today ${s.today}/${s.goal}',
-                                style: style(12, 500, colors.muted),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      space,
-                      if (covers.isNotEmpty)
-                        SizedBox(
-                          width: 120,
-                          height: 124,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              for (int i = covers.length - 1; i >= 0; i--)
-                                Transform.translate(
-                                  offset: Offset(12.0 * i - 9, 0),
-                                  child: Transform.rotate(
-                                    angle: i * .16 - .1,
-                                    child: Container(
-                                      width: 81,
-                                      height: 108,
-                                      padding: const EdgeInsets.all(2),
-                                      decoration: BoxDecoration(
-                                        color: colors.bg,
-                                        borderRadius: BorderRadius.circular(15),
-                                      ),
-                                      child: MediaTile(
-                                        covers[i],
-                                        radius: 13,
-                                        duration: false,
-                                      ),
-                                    ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    s.loading && s.media.isEmpty
+                                        ? '…'
+                                        : '${bytes(s.totalBytes)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
+                                    style: style(39, 740, colors.text),
                                   ),
                                 ),
-                            ],
+                                Text(
+                                  s.loading && s.media.isEmpty
+                                      ? 'Opening gallery…'
+                                      : '${s.media.length - videos} photos · $videos videos${s.loading
+                                            ? " · Updating"
+                                            : s.unknownSizes > 0
+                                            ? " · Some sizes unknown"
+                                            : ""}',
+                                  style: style(13, 470, colors.muted),
+                                ),
+                                gap,
+                                Text(
+                                  r == null ? 'Daily goal' : 'Continue sifting',
+                                  style: style(15, 640, colors.text),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  r?.label ??
+                                      '${s.today} of ${s.goal} reviewed today',
+                                  style: style(13, 480, colors.muted),
+                                ),
+                                if (r != null)
+                                  Text(
+                                    '${r.count} of ${r.keys.length} · Today ${s.today}/${s.goal}',
+                                    style: style(12, 500, colors.muted),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (covers.isNotEmpty)
+                            SizedBox(
+                              width: MediaQuery.sizeOf(context).width < 360
+                                  ? 84
+                                  : 122,
+                              height: 120,
+                              child: FittedBox(
+                                child: SizedBox(
+                                  width: 134,
+                                  height: 114,
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      for (
+                                        int i = covers.length - 1;
+                                        i >= 0;
+                                        i--
+                                      )
+                                        Transform.translate(
+                                          offset: Offset(
+                                            (i - (covers.length - 1) / 2) * 30,
+                                            i == 1 ? -10 : 4,
+                                          ),
+                                          child: Transform.rotate(
+                                            angle:
+                                                (i - (covers.length - 1) / 2) *
+                                                .19,
+                                            child: Container(
+                                              width: 65,
+                                              height: 86,
+                                              decoration: BoxDecoration(
+                                                color: colors.surface,
+                                                borderRadius:
+                                                    BorderRadius.circular(11),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: colors.scrim
+                                                        .withValues(alpha: .21),
+                                                    blurRadius: 8,
+                                                    offset: const Offset(1, 4),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: MediaTile(
+                                                covers[i],
+                                                radius: 10,
+                                                duration: false,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      gap,
+                      Meter(
+                        r == null
+                            ? math.min(1, s.today / s.goal)
+                            : r.count / r.keys.length,
+                      ),
+                      gap,
+                      MainButton(
+                        r != null ? 'Resume session' : 'Start sifting',
+                        s.media.isEmpty
+                            ? null
+                            : () => r != null
+                                  ? context.push('/session', extra: r)
+                                  : begin(context, s, 'Recent', s.media),
+                        icon: LucideIcons.layers,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (pending.count > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                  child: Panel(
+                    alert: true,
+                    radius: 16,
+                    padding: const EdgeInsets.all(14),
+                    onTap: () => context.push('/pending'),
+                    child: Row(
+                      children: [
+                        Icon(
+                          LucideIcons.trash2,
+                          size: 19,
+                          color: colors.dangerText,
+                        ),
+                        space,
+                        Expanded(
+                          child: Text(
+                            '${pending.count} marked · ${pending.weight} estimated savings',
+                            style: style(14, 550, colors.dangerText),
                           ),
                         ),
-                    ],
+                        Icon(
+                          LucideIcons.chevronRight,
+                          size: 18,
+                          color: colors.dangerText,
+                        ),
+                      ],
+                    ),
                   ),
-                  gap,
-                  MainButton(
-                    r != null ? 'Resume session' : 'Start sifting',
-                    s.media.isEmpty
-                        ? null
-                        : () => r != null
-                              ? context.push('/session', extra: r)
-                              : begin(context, s, 'Recent', s.media),
-                    icon: LucideIcons.layers,
-                  ),
-                  gap,
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 6,
-                    children: [
-                      Text(
-                        '${s.photos} photos reviewed',
-                        style: style(13, 500, colors.muted),
-                      ),
-                      Text(
-                        '${bytes(s.recovered)} deleted',
-                        style: style(13, 500, colors.muted),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            if (pending.isNotEmpty)
-              ListTile(
-                onTap: () => context.push('/pending'),
-                leading: Icon(LucideIcons.trash2, color: colors.coral),
-                title: Text('${s.marked.types} marked'),
-                subtitle: Text(
-                  '${s.marked.weight} estimated savings',
-                  style: style(15, 650, colors.lime),
                 ),
-                trailing: const Icon(LucideIcons.chevronRight),
+              Heading(
+                'Quick clean',
+                action: 'All modes',
+                onTap: () => context.go('/clean'),
               ),
-            Heading(
-              'Quick clean',
-              action: 'All modes',
-              onTap: () => context.go('/clean'),
-            ),
-            Padding(
-              padding: gutter,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  for (final e in [
-                    (LucideIcons.shuffle, 'Random', null),
-                    (
-                      LucideIcons.scanLine,
-                      'Screenshots',
+              Padding(
+                padding: gutter,
+                child: Row(
+                  children: [
+                    for (final mode in [
+                      null,
                       SmartMode.screenshots,
-                    ),
-                    (LucideIcons.copy, 'Duplicates', SmartMode.duplicates),
-                  ])
-                    Expanded(
-                      child: TextButton(
-                        style: TextButton.styleFrom(
-                          foregroundColor: colors.text,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                        ),
-                        child: Column(
-                          children: [
-                            Icon(e.$1, size: 23),
-                            const SizedBox(height: 8),
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(e.$2, style: style(13, 540)),
-                            ),
-                          ],
-                        ),
-                        onPressed: () => e.$3 == null
-                            ? begin(
-                                context,
-                                s,
-                                'Random',
-                                s.media.toList()..shuffle(),
-                              )
-                            : context.push('/smart', extra: e.$3),
-                      ),
-                    ),
-                ],
+                      SmartMode.duplicates,
+                    ]) ...[
+                      if (mode != null) const SizedBox(width: 9),
+                      Expanded(child: _ModeTile(s, mode, compact: true)),
+                    ],
+                  ],
+                ),
               ),
-            ),
-            Heading(
-              'By month',
-              action: 'See all',
-              onTap: () => context.push('/months'),
-            ),
-            for (final group in s.months.values.take(4)) GroupTile(group, s),
-          ],
+              Heading(
+                'By month',
+                action: 'See all',
+                onTap: () => context.push('/months'),
+              ),
+              for (final group in s.months.values.take(4)) GroupTile(group, s),
+              Padding(
+                padding: gutter,
+                child: Text(
+                  '${s.photos} photos reviewed · ${bytes(s.recovered)} deleted',
+                  style: style(13, 500, colors.muted),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -286,32 +299,231 @@ class GroupTile extends StatelessWidget {
     final name = title ?? DateFormat.yMMMM().format(items.first.date);
     final n = s.reviewedIn(items);
     final resume = s.unfinished.any((r) => r.label == name);
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-      leading: SizedBox.square(
-        dimension: 56,
-        child: items.isEmpty
-            ? Icon(LucideIcons.images, color: context.ink.muted)
-            : MediaTile(items.first, radius: 11, duration: false),
-      ),
-      title: Text(name, style: style(16, 630)),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Text(
-          '${resume ? "Resume  ·  " : ""}$n / ${items.length} reviewed',
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+      child: Panel(
+        padding: EdgeInsets.zero,
+        onTap: onTap ?? () => begin(context, s, name, items, limit: limit),
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 9,
+          ),
+          minVerticalPadding: 4,
+          horizontalTitleGap: 12,
+          leading: SizedBox.square(
+            dimension: 56,
+            child: items.isEmpty
+                ? Icon(LucideIcons.images, color: context.ink.muted)
+                : MediaTile(items.first, radius: 11, duration: false),
+          ),
+          title: Text(name, style: style(16, 630, context.ink.text)),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '${resume ? "Resume  ·  " : ""}$n / ${items.length} reviewed',
+            ),
+          ),
+          trailing: SizedBox.square(
+            dimension: 32,
+            child: n == items.length && n > 0
+                ? CircleAvatar(
+                    backgroundColor: context.ink.lime,
+                    child: Icon(
+                      LucideIcons.check,
+                      color: context.ink.contrast,
+                      size: 20,
+                    ),
+                  )
+                : Meter(items.isEmpty ? 0 : n / items.length, ring: true),
+          ),
         ),
       ),
-      trailing: SizedBox.square(
-        dimension: 28,
-        child: n == items.length && n > 0
-            ? Icon(LucideIcons.circleCheck, color: context.ink.lime)
-            : CircularProgressIndicator(
-                value: items.isEmpty ? 0 : n / items.length,
-                strokeWidth: 3,
-                backgroundColor: context.ink.line,
-              ),
+    );
+  }
+}
+
+class _PendingButton extends StatelessWidget {
+  const _PendingButton(this.s);
+  final Sift s;
+  @override
+  Widget build(BuildContext context) => RoundButton(
+    tooltip: 'Pending deletions',
+    count: s.marked.count,
+    onPressed: () => context.push('/pending'),
+    icon: const Icon(LucideIcons.trash2),
+  );
+}
+
+class _ModeTile extends StatelessWidget {
+  const _ModeTile(this.s, this.mode, {this.compact = false});
+  final Sift s;
+  final SmartMode? mode;
+  final bool compact;
+  @override
+  Widget build(BuildContext context) {
+    final name = switch (mode) {
+      null => 'Random',
+      SmartMode.duplicates => 'Duplicates',
+      SmartMode.similar => 'Similar',
+      SmartMode.screenshots => 'Screenshots',
+      SmartMode.blur => 'Blurry',
+    };
+    final icon = Icon(
+      switch (mode) {
+        null => LucideIcons.shuffle,
+        SmartMode.similar => LucideIcons.images,
+        SmartMode.blur => LucideIcons.image,
+        _ => mode!.icon,
+      },
+      size: 22,
+      color: context.ink.text,
+    );
+    final label = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(name, style: style(compact ? 14 : 16, 610, context.ink.text)),
+    );
+    final count = _ModeCount(s, mode, compact);
+    return Panel(
+      radius: 20,
+      padding: EdgeInsets.all(compact ? 11 : 15),
+      onTap: () => mode == null
+          ? begin(context, s, 'Random', s.media.toList()..shuffle())
+          : context.push('/smart', extra: mode),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: compact
+            ? [
+                icon,
+                const SizedBox(height: 10),
+                label,
+                const SizedBox(height: 4),
+                count,
+              ]
+            : [
+                Row(
+                  children: [
+                    icon,
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(fit: BoxFit.scaleDown, child: count),
+                      ),
+                    ),
+                  ],
+                ),
+                gap,
+                label,
+              ],
       ),
-      onTap: onTap ?? () => begin(context, s, name, items, limit: limit),
+    );
+  }
+}
+
+class _ModeCount extends StatelessWidget {
+  const _ModeCount(this.s, this.mode, this.compact);
+  final Sift s;
+  final SmartMode? mode;
+  final bool compact;
+  @override
+  Widget build(BuildContext context) {
+    Widget badge(String value) => compact
+        ? Text(value, style: style(13, 500, context.ink.muted))
+        : Pill(value, lime: true);
+    if (mode == null) return badge('${s.media.length}');
+
+    final scan = s.discovery;
+    return ListenableBuilder(
+      listenable: scan,
+      builder: (context, _) {
+        int n = 0;
+        final paired =
+            mode == SmartMode.duplicates || mode == SmartMode.similar;
+        for (final group in scan.groups[mode]!.values) {
+          if (group.length < 2 && paired) continue;
+          final available = visibleMatches(s, group).length;
+          if (available >= 2 || !paired) n += available;
+        }
+        final partial =
+            scan.busy(mode!) || scan.error != null || scan.failed(mode!) > 0;
+        return badge(partial ? (n == 0 ? 'Scan' : '$n+') : '$n');
+      },
+    );
+  }
+}
+
+class _SizePicker extends StatelessWidget {
+  const _SizePicker(this.s);
+  final Sift s;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    // Keep the active 10/20-item preset visible until another size is chosen.
+    final options = [if (s.limit != 0 && s.limit < 25) s.limit, 25, 50, 100, 0];
+    final index = options.indexOf(s.limit);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: c.soft,
+        borderRadius: BorderRadius.circular(32),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: AnimatedAlign(
+              duration: context.motion,
+              curve: Curves.easeOutCubic,
+              alignment: AlignmentDirectional(
+                -1 + 2 * index / (options.length - 1),
+                0,
+              ),
+              child: FractionallySizedBox(
+                widthFactor: 1 / options.length,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    shape: const StadiumBorder(),
+                    color: c.lime,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (final n in options)
+                Expanded(
+                  child: Semantics(
+                    selected: n == s.limit,
+                    button: true,
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: () => s.set('limit', n),
+                      child: SizedBox(
+                        height: 44,
+                        child: Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              n == 0 ? 'All' : '$n',
+                              style: style(
+                                15,
+                                600,
+                                n == s.limit ? c.contrast : c.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -325,6 +537,7 @@ class CleanPage extends ConsumerWidget {
         : ref.read(siftProvider);
     final photos = s.images;
     final large = s.large;
+    final videos = large.where((m) => m.video).toList();
     return SafeArea(
       bottom: false,
       child: ListView(
@@ -332,15 +545,11 @@ class CleanPage extends ConsumerWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
+            padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
             child: Row(
               children: [
                 Expanded(child: Text('Clean', style: style(32, 730))),
-                IconButton(
-                  tooltip: 'Pending deletions',
-                  onPressed: () => context.push('/pending'),
-                  icon: const Icon(LucideIcons.trash2),
-                ),
+                _PendingButton(s),
               ],
             ),
           ),
@@ -351,32 +560,67 @@ class CleanPage extends ConsumerWidget {
               style: style(14, 550, context.ink.muted),
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+
+          _SizePicker(s),
+          const Heading('Smart clean'),
+          Padding(
             padding: gutter,
-            child: Row(
+            child: Column(
               children: [
-                for (final n in sizes.keys)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 7),
-                    child: ChoiceChip(
-                      showCheckmark: false,
-                      shape: const StadiumBorder(),
-                      selected: s.limit == n,
-                      selectedColor: context.ink.lime,
-                      label: Text(
-                        n == 0 ? 'All' : '$n',
-                        style: style(
-                          14,
-                          650,
-                          s.limit == n
-                              ? context.ink.contrast
-                              : context.ink.text,
-                        ),
-                      ),
-                      onSelected: (_) => s.set('limit', n),
-                    ),
+                for (final pair in [
+                  (SmartMode.duplicates, SmartMode.similar),
+                  (SmartMode.screenshots, SmartMode.blur),
+                ]) ...[
+                  Row(
+                    children: [
+                      Expanded(child: _ModeTile(s, pair.$1)),
+                      space,
+                      Expanded(child: _ModeTile(s, pair.$2)),
+                    ],
                   ),
+                  const SizedBox(height: 12),
+                ],
+                Panel(
+                  onTap: () => begin(context, s, 'Large videos', videos),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('Large videos', style: style(16, 610)),
+                          ),
+                          Pill(
+                            bytes(videos.fold<int>(0, (n, m) => n + m.size)),
+                            lime: true,
+                          ),
+                        ],
+                      ),
+                      if (videos.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            for (final (i, m) in videos.take(3).indexed) ...[
+                              if (i > 0) const SizedBox(width: 7),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 72,
+                                  child: MediaTile(m, radius: 12),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ] else
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'No videos of 50 MB or more',
+                            style: style(13, 460, context.ink.muted),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -391,16 +635,22 @@ class CleanPage extends ConsumerWidget {
               ),
           ],
           const Heading('Browse by date'),
-          for (final e in [
-            (false, 'Monthly cleanup', LucideIcons.calendarDays),
-            (true, 'Yearly cleanup', LucideIcons.calendarRange),
-          ])
-            ListTile(
-              leading: Icon(e.$3),
-              title: Text(e.$2),
-              trailing: const Icon(LucideIcons.chevronRight),
-              onTap: () => context.push('/months', extra: e.$1),
-            ),
+          Padding(
+            padding: gutter,
+            child: GroupCard([
+              for (final e in [
+                (false, 'Monthly cleanup', LucideIcons.calendarDays),
+                (true, 'Yearly cleanup', LucideIcons.calendarRange),
+              ])
+                ListTile(
+                  leading: Icon(e.$3),
+                  title: Text(e.$2),
+                  trailing: const Icon(LucideIcons.chevronRight),
+                  onTap: () => context.push('/months', extra: e.$1),
+                ),
+            ]),
+          ),
+          gap,
           GroupTile(photos, s, title: 'Recent photos'),
           GroupTile(
             photos,
@@ -410,21 +660,12 @@ class CleanPage extends ConsumerWidget {
                 begin(context, s, 'Random photos', photos.toList()..shuffle()),
           ),
           GroupTile(s.memories, s, title: 'Forgotten memories'),
-          const Heading('Smart clean'),
           GroupTile(
             large,
             s,
             title: largeFeed,
             onTap: () => begin(context, s, largeFeed, large, feed: largeFeed),
           ),
-          for (final mode in SmartMode.values)
-            ListTile(
-              leading: Icon(mode.icon),
-              title: Text(mode.title),
-              subtitle: Text(mode.hint),
-              trailing: const Icon(LucideIcons.chevronRight),
-              onTap: () => context.push('/smart', extra: mode),
-            ),
         ],
       ),
     );
@@ -457,17 +698,19 @@ class _MonthsPageState extends ConsumerState<MonthsPage> {
     }).toList()..sort((a, b) => oldest ? a.compareTo(b) : b.compareTo(a));
     return Scaffold(
       appBar: AppBar(
+        leading: backControl(context),
         title: Text(widget.yearly ? 'Years' : 'Months'),
         actions: [
-          IconButton(
+          RoundButton(
             tooltip: oldest ? 'Newest first' : 'Oldest first',
             icon: Icon(oldest ? LucideIcons.arrowUp : LucideIcons.arrowDown),
             onPressed: () => setState(() => oldest = !oldest),
           ),
-          IconButton(
+          RoundButton(
+            dot: filter != 0,
             tooltip: 'Filter progress',
             icon: Icon(
-              LucideIcons.listFilter,
+              LucideIcons.slidersHorizontal,
               color: filter == 0 ? null : context.ink.lime,
             ),
             onPressed: () async {
@@ -485,6 +728,7 @@ class _MonthsPageState extends ConsumerState<MonthsPage> {
         child: keys.isEmpty
             ? const Message('No matches', 'Try changing the filter.')
             : ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 10),
                 itemCount: keys.length,
                 itemBuilder: (context, i) {
                   final k = keys[i];
@@ -524,85 +768,87 @@ class StatsPage extends ConsumerWidget {
     }
     final peak = monthly.values.fold(1, math.max);
     return Scaffold(
-      appBar: AppBar(title: const Text('Statistics')),
+      appBar: AppBar(
+        leading: backControl(context),
+        title: const Text('Statistics'),
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.symmetric(vertical: 12),
           children: [
             Padding(
               padding: gutter,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    bytes(s.recovered),
-                    style: style(40, 710, context.ink.lime),
-                  ),
-                  Text(
-                    'Size of ${s.deleted} confirmed deletions. Space may remain in system trash.',
-                    style: style(15, 550),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Based on original file sizes. System trash or shared copies may delay free space.',
-                    style: style(12, 450, context.ink.muted),
-                  ),
-                  gap,
-                  Text(
-                    '${s.marked.weight} estimated savings pending',
-                    style: style(14, 550, context.ink.coral),
-                  ),
-                  const SizedBox(height: 26),
-                  Text(
-                    '${s.reviews.length} media reviewed',
-                    style: style(20, 660),
-                  ),
-                  gap,
-                  LinearProgressIndicator(
-                    value: s.media.isEmpty ? 0 : s.reviewed / s.media.length,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${s.reviewed} of ${s.media.length} in the current gallery',
-                    style: style(14, 450, context.ink.muted),
-                  ),
-                ],
+              child: Panel(
+                radius: 26,
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      bytes(s.recovered),
+                      style: style(44, 740, context.ink.lime),
+                    ),
+                    Text(
+                      '${s.deleted} confirmed deletions',
+                      style: style(16, 530),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Original file sizes. System trash or shared copies may delay free space.',
+                      style: style(13, 460, context.ink.muted),
+                    ),
+                    const SizedBox(height: 12),
+                    Pill('${s.marked.weight} pending', danger: true),
+                    gap,
+                    Meter(s.media.isEmpty ? 0 : s.reviewed / s.media.length),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${s.reviews.length} media reviewed',
+                      style: style(15, 620),
+                    ),
+                    Text(
+                      '${s.reviewed} of ${s.media.length} in the current gallery',
+                      style: style(13, 470, context.ink.muted),
+                    ),
+                  ],
+                ),
               ),
             ),
             const Heading('Reviewed by month'),
-            gap,
             Padding(
               padding: gutter,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (final e in monthly.entries)
-                    Expanded(
-                      child: Column(
-                        children: [
-                          FittedBox(
-                            child: Text('${e.value}', style: style(12, 600)),
-                          ),
-                          const SizedBox(height: 6),
-                          Container(
-                            height: 3 + 92 * e.value / peak,
-                            width: 24,
-                            decoration: BoxDecoration(
-                              color: e.value == 0
-                                  ? context.ink.line
-                                  : context.ink.lime,
-                              borderRadius: BorderRadius.circular(5),
+              child: Panel(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (final e in monthly.entries)
+                      Expanded(
+                        child: Column(
+                          children: [
+                            FittedBox(
+                              child: Text('${e.value}', style: style(12, 600)),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            DateFormat.MMM().format(e.key),
-                            style: style(12, 500, context.ink.muted),
-                          ),
-                        ],
+                            const SizedBox(height: 6),
+                            Container(
+                              height: 3 + 92 * e.value / peak,
+                              width: 24,
+                              decoration: BoxDecoration(
+                                color: e.value == 0
+                                    ? context.ink.line
+                                    : context.ink.lime,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              DateFormat.MMM().format(e.key),
+                              style: style(12, 500, context.ink.muted),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             const Heading('Previous sessions'),
@@ -611,13 +857,19 @@ class StatsPage extends ConsumerWidget {
                 padding: gutter,
                 child: Text('Your first session will appear here.'),
               ),
-            for (final r in s.rounds)
-              ListTile(
-                title: Text(r.label),
-                subtitle: Text(
-                  '${DateFormat.yMMMd().format(DateTime.fromMillisecondsSinceEpoch(r.started))}  ·  ${r.count} reviewed',
-                ),
-                trailing: Text(clock(r.elapsed)),
+            if (s.rounds.isNotEmpty)
+              Padding(
+                padding: gutter,
+                child: GroupCard([
+                  for (final r in s.rounds)
+                    ListTile(
+                      title: Text(r.label),
+                      subtitle: Text(
+                        '${DateFormat.yMMMd().format(DateTime.fromMillisecondsSinceEpoch(r.started))}  ·  ${r.count} reviewed',
+                      ),
+                      trailing: Text(clock(r.elapsed)),
+                    ),
+                ]),
               ),
           ],
         ),

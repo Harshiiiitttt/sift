@@ -13,6 +13,14 @@ import 'media.dart';
 import 'session.dart';
 import 'store.dart';
 
+// Keep category counts in sync with the media shown in each review.
+Iterable<Media> visibleMatches(Sift s, Iterable<Media> items) => items.where(
+  (m) =>
+      s.byKey[m.key]?.scanKey == m.scanKey &&
+      s.states[m.key] != Decision.trash &&
+      (!m.video || s.flag('videos', true)),
+);
+
 class SmartPage extends ConsumerStatefulWidget {
   const SmartPage(this.mode, {super.key});
   final SmartMode mode;
@@ -64,14 +72,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
         final groups = <String, List<Media>>{};
         for (final e in scan.groups[mode]!.entries) {
           if (paired && e.value.length < 2) continue;
-          final active = e.value
-              .where(
-                (m) =>
-                    s.byKey[m.key]?.scanKey == m.scanKey &&
-                    s.states[m.key] != Decision.trash &&
-                    (!m.video || s.flag('videos', true)),
-              )
-              .toList();
+          final active = visibleMatches(s, e.value).toList();
           if (active.length >= (paired ? 2 : 1)) groups[e.key] = active;
         }
         final labels = groups.keys.toList();
@@ -88,7 +89,16 @@ class _SmartPageState extends ConsumerState<SmartPage> {
         final failed = scan.failed(mode);
         return Scaffold(
           appBar: AppBar(
-            title: Text(mode.title, maxLines: 2, style: style(18, 700)),
+            leading: backControl(context),
+            title: Text(
+              exact
+                  ? 'Duplicates'
+                  : mode == SmartMode.similar
+                  ? 'Similar'
+                  : mode.title,
+              maxLines: 2,
+              style: style(18, 700),
+            ),
           ),
           body: SafeArea(
             child: Column(
@@ -106,6 +116,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                           if (mode == SmartMode.similar)
                             'Visual matches may differ. Compare before deciding.',
                         ].join('  '),
+                    textAlign: TextAlign.center,
                     style: style(14, 500, context.ink.muted),
                   ),
                 ),
@@ -166,7 +177,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                                             width: 108,
                                             child: MediaTile(
                                               items[j],
-                                              radius: 10,
+                                              radius: 14,
                                             ),
                                           ),
                                         ),
@@ -185,48 +196,47 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                         ),
                 ),
                 if (exact)
-                  Padding(
-                    padding: gutter,
+                  Dock(
                     child: Column(
                       children: [
                         Text(
                           '${chosen.count} selected · ${chosen.weight}',
-                          style: style(16, 650),
+                          style: style(15, 520, context.ink.muted),
                         ),
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                        const SizedBox(height: 10),
+                        Row(
                           children: [
-                            IconButton(
+                            RoundButton(
                               tooltip: 'Clear selection',
                               onPressed: saving
                                   ? null
                                   : () => setState(selection.clear),
                               icon: const Icon(LucideIcons.x),
                             ),
-                            TextButton.icon(
-                              onPressed: saving || selection.isEmpty
-                                  ? null
-                                  : () => apply(s, Decision.keep),
-                              icon: const Icon(LucideIcons.check),
-                              label: const Text('Keep'),
-                            ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                foregroundColor: context.ink.coral,
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: saving || selection.isEmpty
+                                    ? null
+                                    : () => apply(s, Decision.keep),
+                                child: const Text('Keep'),
                               ),
-                              onPressed: saving || selection.isEmpty
-                                  ? null
-                                  : () => apply(s, Decision.trash),
-                              icon: const Icon(LucideIcons.trash2),
-                              label: const Text('Mark'),
                             ),
-                            IconButton(
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: MainButton(
+                                'Mark',
+                                saving || selection.isEmpty
+                                    ? null
+                                    : () => apply(s, Decision.trash),
+                                danger: true,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            RoundButton(
                               tooltip: 'Review deletions',
-                              icon: Badge(
-                                label: Text('${s.marked.count}'),
-                                child: const Icon(LucideIcons.listChecks),
-                              ),
+                              count: s.marked.count,
+                              icon: const Icon(LucideIcons.listChecks),
                               onPressed: () => Navigator.push(
                                 context,
                                 MaterialPageRoute(
@@ -262,145 +272,182 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     );
     final savings = MediaTotals(group.where((m) => m != best));
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 18, 0, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Exact set ${index + 1} · ${group.length} files',
-            style: style(18, 700),
-          ),
-          Text(
-            'Potential savings · ${savings.weight}',
-            style: style(15, 600, context.ink.lime),
-          ),
-          gap,
-          SizedBox(
-            height: 160 + MediaQuery.textScalerOf(context).scale(115),
-            child: ListView.builder(
-              key: PageStorageKey(groupId),
-              scrollDirection: Axis.horizontal,
-              itemCount: group.length,
-              itemBuilder: (context, j) {
-                final m = group[j], picked = selection.contains(m.key);
-                return SizedBox(
-                  width: 178,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          height: 140,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Semantics(
-                                button: true,
-                                label: 'Preview ${m.title}',
-                                child: GestureDetector(
-                                  onTap: () => preview(context, m),
-                                  child: MediaTile(m, radius: 12),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Text(
+                  'Exact set ${index + 1} · ${group.length} files',
+                  style: style(16, 670),
+                ),
+                Pill('${savings.weight} savings', lime: true),
+              ],
+            ),
+            gap,
+            SizedBox(
+              height: 214 + MediaQuery.textScalerOf(context).scale(61),
+              child: ListView.builder(
+                key: PageStorageKey(groupId),
+                scrollDirection: Axis.horizontal,
+                itemCount: group.length,
+                itemBuilder: (context, j) {
+                  final m = group[j], picked = selection.contains(m.key);
+                  return SizedBox(
+                    width: ((MediaQuery.sizeOf(context).width - 64) / 2).clamp(
+                      128.0,
+                      178.0,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            height: 140,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Semantics(
+                                  button: true,
+                                  label: 'Preview ${m.title}',
+                                  child: GestureDetector(
+                                    onTap: () => preview(context, m),
+                                    child: MediaTile(m, radius: 12),
+                                  ),
                                 ),
-                              ),
-                              Positioned(
-                                top: 0,
-                                right: 0,
-                                child: FavouriteButton(m),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          m.title,
-                          style: style(14, 600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          '${m.weight} · ${DateFormat.yMd().format(m.date)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: style(13),
-                        ),
-                        Text(
-                          '${m.asset.width} × ${m.asset.height}${m.video ? " · ${clock(m.asset.duration)}" : ""}',
-                          style: style(13),
-                          maxLines: 1,
-                        ),
-                        Text(
-                          m == best
-                              ? 'Suggested keeper'
-                              : s.states[m.key] == Decision.keep
-                              ? 'Kept'
-                              : 'Copy',
-                          style: style(
-                            13,
-                            600,
-                            m == best ? context.ink.lime : context.ink.muted,
-                          ),
-                        ),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton.icon(
-                              onPressed: saving
-                                  ? null
-                                  : () => setState(() {
-                                      if (!selection.remove(m.key)) {
-                                        selection.add(m.key);
-                                      }
-                                    }),
-                              icon: Icon(
-                                picked
-                                    ? LucideIcons.circleCheck
-                                    : LucideIcons.circle,
-                              ),
-                              label: Text(picked ? 'Selected' : 'Select'),
+                                Positioned(
+                                  top: 0,
+                                  right: 0,
+                                  child: FavouriteButton(m),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 6),
+                          Text(
+                            m.title,
+                            style: style(14, 600),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '${m.weight} · ${DateFormat.yMd().format(m.date)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(13),
+                          ),
+                          Text(
+                            '${m.asset.width} × ${m.asset.height}${m.video ? " · ${clock(m.asset.duration)}" : ""}',
+                            style: style(13),
+                            maxLines: 1,
+                          ),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Semantics(
+                                button: true,
+                                selected: picked,
+                                child: InkWell(
+                                  customBorder: const StadiumBorder(),
+                                  onTap: saving
+                                      ? null
+                                      : () => setState(() {
+                                          if (!selection.remove(m.key)) {
+                                            selection.add(m.key);
+                                          }
+                                        }),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 48,
+                                    ),
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Pill(
+                                          picked
+                                              ? 'Selected'
+                                              : m == best
+                                              ? 'Suggested keeper'
+                                              : s.states[m.key] == Decision.keep
+                                              ? 'Kept'
+                                              : 'Select',
+                                          icon: picked
+                                              ? LucideIcons.circleCheck
+                                              : LucideIcons.circle,
+                                          danger: picked,
+                                          lime: m == best && !picked,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: OutlinedButton(
+                    onPressed: saving
+                        ? null
+                        : () => setState(() {
+                            for (final m in group) {
+                              selection.remove(m.key);
+                              if (m != best && rank(m) == 0) {
+                                selection.add(m.key);
+                              }
+                            }
+                          }),
+                    child: const Text(
+                      'Select extra copies',
+                      textAlign: TextAlign.center,
                     ),
                   ),
-                );
-              },
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton(
+                    onPressed: saving
+                        ? null
+                        : () => setState(() {
+                            final all = group.every(
+                              (m) => selection.contains(m.key),
+                            );
+                            for (final m in group) {
+                              if (all) {
+                                selection.remove(m.key);
+                              } else {
+                                selection.add(m.key);
+                              }
+                            }
+                          }),
+                    child: const Text(
+                      'Toggle set',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-          Wrap(
-            children: [
-              TextButton(
-                onPressed: saving
-                    ? null
-                    : () => setState(() {
-                        for (final m in group) {
-                          selection.remove(m.key);
-                          if (m != best && rank(m) == 0) selection.add(m.key);
-                        }
-                      }),
-                child: const Text('Select extra copies'),
-              ),
-              TextButton(
-                onPressed: saving
-                    ? null
-                    : () => setState(() {
-                        final all = group.every(
-                          (m) => selection.contains(m.key),
-                        );
-                        for (final m in group) {
-                          if (all) {
-                            selection.remove(m.key);
-                          } else {
-                            selection.add(m.key);
-                          }
-                        }
-                      }),
-                child: const Text('Toggle set'),
-              ),
-            ],
-          ),
-          const Divider(),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -414,6 +461,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
+        sheetAnimationStyle: context.transition,
         builder: (c) => SafeArea(
           child: SingleChildScrollView(
             padding: gutter,
@@ -424,6 +472,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                 gap,
                 Text(
                   'Tap a photo to zoom. Choosing one marks the other for deletion review.',
+                  textAlign: TextAlign.center,
                   style: style(14, 450, c.ink.muted),
                 ),
                 gap,
@@ -434,37 +483,58 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Column(
-                            children: [
-                              GestureDetector(
-                                onTap: () => preview(c, pair[i]),
-                                child: AspectRatio(
-                                  aspectRatio: .74,
-                                  child: MediaTile(
-                                    pair[i],
-                                    size: 740,
-                                    radius: 16,
+                          child: Panel(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                GestureDetector(
+                                  onTap: () => preview(c, pair[i]),
+                                  child: AspectRatio(
+                                    aspectRatio: .8,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        MediaTile(
+                                          pair[i],
+                                          size: 740,
+                                          radius: 14,
+                                        ),
+                                        if (s.favourites.contains(pair[i].key))
+                                          Positioned(
+                                            right: 6,
+                                            top: 6,
+                                            child: CircleAvatar(
+                                              radius: 15,
+                                              backgroundColor: c.ink.scrim,
+                                              child: Icon(
+                                                Icons.favorite,
+                                                size: 18,
+                                                color: c.ink.onMedia.gold,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                              gap,
-                              Text(
-                                pair[i].title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                pair[i].weight,
-                                style: style(13, 500, c.ink.muted),
-                              ),
-                              if (s.favourites.contains(pair[i].key))
-                                Icon(LucideIcons.heart, color: c.ink.gold),
-                              gap,
-                              MainButton(
-                                'Keep this',
-                                () => Navigator.pop(c, i),
-                              ),
-                            ],
+                                gap,
+                                Text(
+                                  pair[i].title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  pair[i].weight,
+                                  style: style(13, 500, c.ink.muted),
+                                ),
+                                gap,
+                                MainButton(
+                                  'Keep this',
+                                  () => Navigator.pop(c, i),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

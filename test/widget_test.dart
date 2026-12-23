@@ -231,4 +231,57 @@ void main() {
     await tester.pump();
     expect(taps, [2]);
   });
+  for (final still in [false, true]) {
+    testWidgets('the next card springs into place (reduce motion: $still)', (
+      tester,
+    ) async {
+      final cards = ValueNotifier([1, 2, 3]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: InkSet.dark.theme(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: still),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: cards,
+              builder: (_, list, _) => Deck(
+                cards: [
+                  for (final i in list)
+                    ColoredBox(key: ValueKey(i), color: Colors.blue),
+                ],
+                caption: 'Photo',
+                commit: (_) async => cards.value = list.skip(1).toList(),
+              ),
+            ),
+          ),
+        ),
+      );
+      final home = tester.getCenter(find.byKey(const ValueKey(1)));
+      await tester.tap(find.byTooltip('Keep'));
+      double highest = 0, last = 0, jump = 0;
+      double? before;
+      for (int i = 0; i < 90; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final at = tester.getCenter(find.byKey(const ValueKey(2)));
+        if (before != null) {
+          jump = jump > (at.dx - before).abs() ? jump : (at.dx - before).abs();
+        }
+        before = at.dx;
+        last = (at - home).distance;
+        if (home.dy - at.dy > highest) highest = home.dy - at.dy;
+      }
+      expect(cards.value, [2, 3]);
+      expect(last, 0);
+      if (still) {
+        expect(highest, 0);
+      } else {
+        // Lifts past its place, without a visible jump on the way.
+        expect(highest, greaterThan(4));
+        expect(jump, lessThan(4));
+      }
+      await tester.pumpAndSettle();
+    });
+  }
 }

@@ -219,6 +219,21 @@ void main() {
       await s.db.close();
     });
 
+    test('gives way while the screen is in use', () async {
+      final s = await open([
+        for (int i = 0; i < 6; i++) Shot(i, png, 100 + i, log),
+      ]);
+      s.discovery.touch();
+      s.discovery.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      // The item already in hand finishes. The rest wait for a quiet moment.
+      expect(log.length, lessThanOrEqualTo(1));
+      await until(() => ready(s));
+      expect(log.length, 6);
+      s.discovery.dispose();
+      await s.db.close();
+    });
+
     test('files of unknown size are only hashed on request', () async {
       final s = await open([
         for (int i = 0; i < 4; i++) Shot(i, png, i * 10, log, source: file),

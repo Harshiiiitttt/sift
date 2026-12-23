@@ -282,6 +282,30 @@ void main() {
       });
     }
 
+    testWidgets('quick clean labels match in size on narrow phones', (
+      tester,
+    ) async {
+      final s = await load(tester, [Item('a')]);
+      for (final width in [320.0, 360.0, 412.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await show(tester, s, const Scaffold(body: HomePage()));
+        await tester.pump(const Duration(milliseconds: 500));
+        final heights = {
+          for (final name in ['Random', 'Screenshots', 'Duplicates'])
+            tester.getRect(find.text(name)).height.toStringAsFixed(1),
+        };
+        expect(heights.length, 1);
+        if (width >= 360) {
+          expect(
+            tester.widget<Text>(find.text('Screenshots')).style!.fontSize,
+            greaterThan(13),
+          );
+        }
+      }
+      expect(tester.takeException(), isNull);
+      await close(tester, s);
+    });
+
     testWidgets('session progress follows a drag and springs back', (
       tester,
     ) async {

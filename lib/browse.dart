@@ -250,17 +250,25 @@ class HomePage extends ConsumerWidget {
               ),
               Padding(
                 padding: gutter,
-                child: Row(
-                  children: [
-                    for (final mode in [
-                      null,
-                      SmartMode.screenshots,
-                      SmartMode.duplicates,
-                    ]) ...[
-                      if (mode != null) const SizedBox(width: 9),
-                      Expanded(child: _ModeTile(s, mode, compact: true)),
-                    ],
-                  ],
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final size = _tileLabel(
+                      context,
+                      (box.maxWidth - 16) / 3 - 22,
+                    );
+                    return Row(
+                      children: [
+                        for (final mode in [
+                          null,
+                          SmartMode.screenshots,
+                          SmartMode.duplicates,
+                        ]) ...[
+                          if (mode != null) const SizedBox(width: 8),
+                          Expanded(child: _ModeTile(s, mode, compact: size)),
+                        ],
+                      ],
+                    );
+                  },
                 ),
               ),
               Heading(
@@ -404,13 +412,29 @@ class OnThisDayCard extends StatelessWidget {
   }
 }
 
+// The largest size, up to 14, at which the longest name fits. All three quick
+// clean cards share it so their labels match.
+double _tileLabel(BuildContext context, double width) {
+  final text = TextPainter(
+    text: TextSpan(text: 'Screenshots', style: style(14, 610)),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final natural = text.width + 1;
+  text.dispose();
+  return natural <= width ? 14 : 14 * width / natural;
+}
+
 class _ModeTile extends StatelessWidget {
-  const _ModeTile(this.s, this.mode, {this.compact = false});
+  const _ModeTile(this.s, this.mode, {double? compact}) : labelSize = compact;
   final Sift s;
   final SmartMode? mode;
-  final bool compact;
+  // Set for the small cards on Home.
+  final double? labelSize;
   @override
   Widget build(BuildContext context) {
+    final compact = labelSize != null;
     final name = switch (mode) {
       null => 'Random',
       SmartMode.duplicates => 'Duplicates',
@@ -430,13 +454,13 @@ class _ModeTile extends StatelessWidget {
     );
     final label = FittedBox(
       fit: BoxFit.scaleDown,
-      child: Text(name, style: style(compact ? 14 : 16, 610, context.ink.text)),
+      child: Text(name, style: style(labelSize ?? 16, 610, context.ink.text)),
     );
     final count = _ModeCount(s, mode, compact);
     return Panel(
       radius: 20,
       padding: compact
-          ? const EdgeInsets.symmetric(vertical: 18, horizontal: 12)
+          ? const EdgeInsets.symmetric(vertical: 18, horizontal: 10)
           : const EdgeInsets.all(15),
       onTap: () => mode == null
           ? begin(context, s, 'Random', s.media.toList()..shuffle())
@@ -475,7 +499,23 @@ class _ModeTile extends StatelessWidget {
 }
 
 typedef _Matches = ({int count, int size, bool partial});
+// Several cards show the same totals, so count each set of results once.
+final _known = Expando<Map<SmartMode, ((int, int), _Matches)>>();
 _Matches _matches(Sift s, SmartMode mode) {
+  final now = (s.version, s.discovery.version);
+  final saved = _known[s] ??= {};
+  final last = saved[mode];
+  if (last != null && last.$1 == now) return last.$2;
+  final result = _countMatches(s, mode);
+  saved[mode] = (now, result);
+  return result;
+}
+
+// Hidden tabs and covered pages catch up when they are shown again.
+Listenable _whileVisible(BuildContext context, Listenable source) =>
+    TickerMode.of(context) ? source : const AlwaysStoppedAnimation(0);
+
+_Matches _countMatches(Sift s, SmartMode mode) {
   final scan = s.discovery;
   final paired = mode == SmartMode.duplicates || mode == SmartMode.similar;
   int count = 0, size = 0;
@@ -501,7 +541,7 @@ class _ModeSavings extends StatelessWidget {
   final SmartMode mode;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: s.discovery,
+    listenable: _whileVisible(context, s.discovery),
     builder: (context, _) {
       final found = _matches(s, mode);
       return FittedBox(
@@ -532,7 +572,7 @@ class _ModeCount extends StatelessWidget {
 
     final scan = s.discovery;
     return ListenableBuilder(
-      listenable: scan,
+      listenable: _whileVisible(context, scan),
       builder: (context, _) {
         final (count: n, size: _, :partial) = _matches(s, mode!);
         return badge(partial ? (n == 0 ? 'Scan' : '$n+') : '$n');

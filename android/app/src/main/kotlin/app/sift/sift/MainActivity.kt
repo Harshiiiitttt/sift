@@ -54,6 +54,22 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    // Some phones hold apps at 60 Hz unless they ask for a faster mode.
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        runCatching {
+            @Suppress("DEPRECATION")
+            val screen = windowManager.defaultDisplay
+            val now = screen.mode
+            val best = screen.supportedModes
+                .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (best.refreshRate > now.refreshRate + 1) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            }
+        }
+    }
+
     override fun onDestroy() {
         worker.shutdown()
         if (ocr.isInitialized()) ocr.value.close()

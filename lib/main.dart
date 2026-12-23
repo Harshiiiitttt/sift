@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -70,7 +71,8 @@ class _AppState extends ConsumerState<App> {
         builder: (_, s, shell) => Scaffold(
           extendBody: true,
           body: shell,
-          bottomNavigationBar: NavBackdrop(
+          // Its animation must not repaint the page behind it.
+          bottomNavigationBar: RepaintBoundary(
             child: SiftNav(
               index: shell.currentIndex,
               select: (index) => shell.goBranch(index),
@@ -121,6 +123,7 @@ class _AppState extends ConsumerState<App> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) scan.start();
     });
+    GestureBinding.instance.pointerRouter.addGlobalRoute(touched);
     life = AppLifecycleListener(
       onPause: () => scan.paused = true,
       onResume: () {
@@ -136,6 +139,8 @@ class _AppState extends ConsumerState<App> {
     }
   }
 
+  // Background scanning gives way whenever the screen is in use.
+  void touched(PointerEvent _) => ref.read(siftProvider).discovery.touch();
   void changed(MethodCall event) => refresh();
   void refresh() {
     debounce?.cancel();
@@ -147,6 +152,7 @@ class _AppState extends ConsumerState<App> {
 
   @override
   void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(touched);
     PhotoManager.removeChangeCallback(changed);
     if (PhotoManager.notifyingOfChange) {
       unawaited(PhotoManager.stopChangeNotify());

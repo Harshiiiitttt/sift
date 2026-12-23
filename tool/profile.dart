@@ -70,6 +70,58 @@ Future<void> gesture(Offset p, {bool drag = false}) async {
   );
 }
 
+void report(String name) {
+  for (final part in [true, false]) {
+    final data =
+        frames
+            .map(
+              (f) => (part ? f.buildDuration : f.rasterDuration).inMicroseconds,
+            )
+            .toList()
+          ..sort();
+    if (data.isNotEmpty) {
+      debugPrint(
+        'SIFT_PERF $name ${part ? "ui" : "raster"} frames=${data.length} p50=${data[data.length ~/ 2]} p95=${data[(data.length * .95).floor()]} over16=${data.where((x) => x > 16667).length}',
+      );
+    }
+  }
+}
+
+// Steady finger scrolling, with no fling, so every run covers the same rows.
+Future<void> scroll(String name) async {
+  final view = binding.platformDispatcher.views.first;
+  final size = view.physicalSize / view.devicePixelRatio;
+  await Future<void>.delayed(const Duration(seconds: 1));
+  frames.clear();
+  final timer = Stopwatch()..start();
+  for (int pass = 0; pass < 8; pass++) {
+    final id = ++pointer;
+    var p = Offset(size.width / 2, size.height * .72);
+    binding.handlePointerEvent(
+      PointerDownEvent(pointer: id, position: p, timeStamp: watch.elapsed),
+    );
+    for (int i = 0; i < 24; i++) {
+      await binding.endOfFrame;
+      p += const Offset(0, -14);
+      binding.handlePointerEvent(
+        PointerMoveEvent(
+          pointer: id,
+          position: p,
+          delta: const Offset(0, -14),
+          timeStamp: watch.elapsed,
+        ),
+      );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    binding.handlePointerEvent(
+      PointerUpEvent(pointer: id, position: p, timeStamp: watch.elapsed),
+    );
+  }
+  debugPrint('SIFT_PERF $name total=${timer.elapsedMilliseconds}ms');
+  await Future<void>.delayed(const Duration(seconds: 1));
+  report(name);
+}
+
 Future<void> main() async {
   if (!const bool.fromEnvironment('SIFT_BENCH')) {
     throw StateError('Only use on a disposable benchmark device');
@@ -87,6 +139,8 @@ Future<void> main() async {
       'BENCH_STATE ${s.permission} ${s.media.length} ${s.error} ${s.loading}',
     ),
   );
+  // Keep background scanning busy throughout, as on a first launch.
+  await s.db.delete('scans');
   // Start a fresh run without resuming the previous benchmark's short queue.
   s.rounds.clear();
   // Simulate an onboarded user with OS access granted via adb.
@@ -110,6 +164,7 @@ Future<void> main() async {
   await waitFor(() => !s.loading);
   mark('indexed-${s.media.length}');
   await Future<void>.delayed(const Duration(seconds: 5));
+  int home = 0, library = 0;
   for (final i in [1, 2, 3, 0, 1, 2, 3, 0]) {
     final bar = find((w) => w is SiftNav)!;
     final box = bar.findRenderObject()! as RenderBox;
@@ -122,6 +177,15 @@ Future<void> main() async {
     await binding.endOfFrame;
     mark('nav-$i-${t.elapsedMicroseconds}');
     await Future<void>.delayed(const Duration(milliseconds: 650));
+    if (i == 0 && home++ == 1) {
+      await scroll('home');
+      final list = find((w) => w is Scrollable && w.controller == null);
+      ((list as StatefulElement?)?.state as ScrollableState?)?.position.jumpTo(
+        0,
+      );
+      await binding.endOfFrame;
+    }
+    if (i == 2 && library++ == 0) await scroll('library');
   }
   final start =
       find((w) => w is Text && w.data == 'Start sifting')!.findRenderObject()!
@@ -144,20 +208,7 @@ Future<void> main() async {
   }
   await Future<void>.delayed(const Duration(seconds: 2));
   debugPrint('SIFT_PERF times=${times.join(",")}');
-  for (final part in [true, false]) {
-    final data =
-        frames
-            .map(
-              (f) => (part ? f.buildDuration : f.rasterDuration).inMicroseconds,
-            )
-            .toList()
-          ..sort();
-    if (data.isNotEmpty) {
-      debugPrint(
-        'SIFT_PERF ${part ? "ui" : "raster"} frames=${data.length} p50=${data[data.length ~/ 2]} p95=${data[(data.length * .95).floor()]} over16=${data.where((x) => x > 16667).length}',
-      );
-    }
-  }
+  report('swipe');
   mark('swipes-finished');
   final owner = Object();
   final scan = s.discovery;

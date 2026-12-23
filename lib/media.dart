@@ -221,8 +221,31 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   Offset origin = Offset.zero;
   bool dragging = false;
 
+  // The page behind shows only during the transition and while dragging.
+  // Covering it otherwise saves drawing a whole grid under every zoom frame.
+  ModalRoute<Object?>? route;
+  void cover(bool covered) {
+    final entries = route?.overlayEntries;
+    if (entries == null || entries.isEmpty) return;
+    if (covered && route?.animation?.isCompleted != true) return;
+    entries.first.opaque = covered;
+  }
+
+  void moved(AnimationStatus status) {
+    if (status.isCompleted && pull.value == 0) cover(true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (route != null) return;
+    route = ModalRoute.of(context);
+    route?.animation?.addStatusListener(moved);
+  }
+
   @override
   void dispose() {
+    route?.animation?.removeStatusListener(moved);
     pull.dispose();
     zoom.dispose();
     super.dispose();
@@ -252,6 +275,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         return;
       }
       dragging = true;
+      cover(false);
       origin = e.position;
       return;
     }
@@ -275,12 +299,16 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   void settle() {
     dragging = false;
-    if (pull.value == 0) return;
-    if (context.still) {
+    if (pull.value == 0 || context.still) {
       pull.value = 0;
-    } else {
-      pull.animateTo(0, duration: Motion.filter, curve: Curves.easeOutCubic);
+      cover(true);
+      return;
     }
+    pull
+        .animateTo(0, duration: Motion.filter, curve: Curves.easeOutCubic)
+        .whenComplete(() {
+          if (mounted && !dragging && pull.value == 0) cover(true);
+        });
   }
 
   // The hero matches the photo's shape so it lands exactly over the preview.

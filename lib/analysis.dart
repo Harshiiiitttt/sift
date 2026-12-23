@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as image;
@@ -48,6 +50,75 @@ Features features(Uint8List bytes) {
     hash: hash,
     focus: n == 0 ? 0.0 : squared / n - (sum / n) * (sum / n),
   );
+}
+
+// One isolate for a whole scan. Starting a new one for each photo cost more
+// main-thread time than sending it the work.
+class FeatureWorker {
+  FeatureWorker._(this._isolate, this._send, this._replies);
+  final Isolate _isolate;
+  final SendPort _send;
+  final ReceivePort _replies;
+  final _waiting = <int, Completer<Features>>{};
+  int _id = 0;
+
+  static Future<FeatureWorker> start() async {
+    final replies = ReceivePort();
+    final ready = Completer<FeatureWorker>();
+    final Isolate isolate;
+    try {
+      isolate = await Isolate.spawn(_serve, replies.sendPort);
+    } catch (_) {
+      replies.close();
+      rethrow;
+    }
+    late final FeatureWorker worker;
+    replies.listen((message) {
+      if (message is SendPort) {
+        worker = FeatureWorker._(isolate, message, replies);
+        ready.complete(worker);
+        return;
+      }
+      final (id, result) = message as (int, Features?);
+      final waiting = worker._waiting.remove(id);
+      if (result == null) {
+        waiting?.completeError(const FormatException('Image unavailable'));
+      } else {
+        waiting?.complete(result);
+      }
+    });
+    return ready.future;
+  }
+
+  static void _serve(SendPort replies) {
+    final jobs = ReceivePort();
+    replies.send(jobs.sendPort);
+    jobs.listen((message) {
+      final (id, data) = message as (int, TransferableTypedData);
+      Features? result;
+      try {
+        result = features(data.materialize().asUint8List());
+      } catch (_) {
+        // Reported as unreadable.
+      }
+      replies.send((id, result));
+    });
+  }
+
+  Future<Features> read(Uint8List bytes) {
+    final done = _waiting[++_id] = Completer<Features>();
+    _send.send((_id, TransferableTypedData.fromList([bytes])));
+    return done.future;
+  }
+
+  void close() {
+    _isolate.kill(priority: Isolate.immediate);
+    _replies.close();
+    for (final job in _waiting.values) {
+      job.completeError(StateError('Closed'));
+    }
+    _waiting.clear();
+  }
 }
 
 bool near(int a, int b) {

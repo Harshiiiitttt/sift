@@ -155,6 +155,14 @@ class Sift extends ChangeNotifier {
   List<Media> get pending => _pending.values.toList(growable: false);
   final _progress = Map<List<Media>, int>.identity();
   int reviewed = 0, videos = 0, revision = 0;
+  // Changes with every update, so derived values know when to refresh.
+  int version = 0;
+  @override
+  void notifyListeners() {
+    version++;
+    super.notifyListeners();
+  }
+
   int reviewedIn(Iterable<Media> group) => identical(group, media)
       ? reviewed
       : _progress[group] ??

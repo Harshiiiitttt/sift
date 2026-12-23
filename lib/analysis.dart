@@ -60,33 +60,37 @@ bool near(int a, int b) {
 
 // At most six changed bits leaves at least two identical bytes. Index
 // representatives by byte to avoid an all-pairs gallery comparison.
-List<List<String>> similar(Map<String, int> hashes) {
+class SimilarIndex {
   final buckets = <int, List<String>>{};
-  final groups = <String, List<String>>{};
-  for (final entry in hashes.entries) {
-    final parts = [
-      for (int i = 0; i < 8; i++) i * 256 + ((entry.value >> (8 * i)) & 255),
-    ];
-    String? match;
-    for (final part in parts) {
-      for (final candidate in buckets[part] ?? const <String>[]) {
-        if (near(hashes[candidate]!, entry.value)) {
-          match = candidate;
-          break;
-        }
-      }
-      if (match != null) break;
-    }
-    if (match != null) {
-      groups[match]!.add(entry.key);
-    } else {
-      groups[entry.key] = [entry.key];
-      for (final part in parts) {
-        (buckets[part] ??= []).add(entry.key);
-      }
-    }
+  final hashes = <String, int>{};
+  void clear() {
+    buckets.clear();
+    hashes.clear();
   }
-  return groups.values.where((g) => g.length > 1).toList();
+
+  String? add(String key, int hash) {
+    for (int i = 0; i < 8; i++) {
+      final part = i * 256 + ((hash >> (8 * i)) & 255);
+      for (final candidate in buckets[part] ?? const <String>[]) {
+        if (near(hashes[candidate]!, hash)) return candidate;
+      }
+    }
+    hashes[key] = hash;
+    for (int i = 0; i < 8; i++) {
+      (buckets[i * 256 + ((hash >> (8 * i)) & 255)] ??= []).add(key);
+    }
+    return null;
+  }
+}
+
+List<List<String>> similar(Map<String, int> hashes) {
+  final index = SimilarIndex();
+  final groups = <String, List<String>>{};
+  for (final e in hashes.entries) {
+    final anchor = index.add(e.key, e.value);
+    if (anchor != null) (groups[anchor] ??= [anchor]).add(e.key);
+  }
+  return groups.values.toList();
 }
 
 String classify(String text) {

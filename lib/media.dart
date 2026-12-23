@@ -9,6 +9,8 @@ import 'package:photo_view/photo_view.dart';
 import 'package:video_player/video_player.dart';
 import 'design.dart';
 import 'gallery.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'store.dart';
 import 'thumbnail_cache.dart';
 
 @immutable
@@ -98,6 +100,30 @@ void preview(BuildContext context, Media item) => Navigator.of(
   rootNavigator: true,
 ).push(MaterialPageRoute(builder: (_) => Viewer(item), fullscreenDialog: true));
 
+class FavouriteButton extends ConsumerWidget {
+  const FavouriteButton(this.item, {super.key});
+  final Media item;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final active = ref.watch(
+      siftProvider.select((s) => s.favourites.contains(item.key)),
+    );
+    return IconButton(
+      tooltip: active ? 'Remove from favourites' : 'Add to favourites',
+      icon: CircleAvatar(
+        radius: 17,
+        backgroundColor: Colors.black54,
+        child: Icon(
+          active ? Icons.favorite : Icons.favorite_border,
+          size: 21,
+          color: active ? InkSet.dark.gold : Colors.white,
+        ),
+      ),
+      onPressed: () => ref.read(siftProvider).favourite([item], !active),
+    );
+  }
+}
+
 class Viewer extends StatefulWidget {
   const Viewer(this.item, {super.key});
   final Media item;
@@ -123,6 +149,7 @@ class _ViewerState extends State<Viewer> {
           backgroundColor: Colors.black,
           title: Text(DateFormat.yMMMd().format(m.date)),
           actions: [
+            FavouriteButton(m),
             IconButton(
               tooltip: 'File information',
               icon: const Icon(LucideIcons.info),

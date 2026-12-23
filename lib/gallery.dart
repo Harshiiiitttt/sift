@@ -130,13 +130,21 @@ class Gallery {
   // Never submit an ID whose content changed since the user reviewed it.
   Future<Set<String>> remove(List<Media> requested) async {
     final valid = <String, Media>{};
-    for (final m in requested) {
-      final fresh = await AssetEntity.fromId(m.id);
-      if (fresh != null &&
-          version(fresh) == m.key &&
-          (m.size == 0 || await fresh.fileSize == m.size)) {
-        valid[m.id] = m;
-      }
+    for (int i = 0; i < requested.length; i += 6) {
+      await Future.wait(
+        requested.skip(i).take(6).map((m) async {
+          try {
+            final fresh = await AssetEntity.fromId(m.id);
+            if (fresh != null &&
+                version(fresh) == m.key &&
+                (m.size == 0 || await fresh.fileSize == m.size)) {
+              valid[m.id] = m;
+            }
+          } on PlatformException {
+            // A file whose revision cannot be verified stays in the queue.
+          }
+        }),
+      );
     }
     if (valid.isEmpty) return {};
     final reported = await PhotoManager.editor.deleteWithIds(
@@ -145,11 +153,17 @@ class Gallery {
     final access = await PhotoManager.getPermissionState(requestOption: option);
     if (!access.hasAccess) return {};
     final removed = <String>{};
-    for (final id in reported) {
-      final item = valid[id];
-      if (item != null && !await item.asset.exists) {
-        removed.add(item.key);
-      }
+    for (int i = 0; i < reported.length; i += 6) {
+      await Future.wait(
+        reported.skip(i).take(6).map((id) async {
+          final item = valid[id];
+          try {
+            if (item != null && !await item.asset.exists) removed.add(item.key);
+          } on PlatformException {
+            // Other verified successes can still be counted.
+          }
+        }),
+      );
     }
     return removed;
   }

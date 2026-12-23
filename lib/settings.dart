@@ -212,6 +212,7 @@ class SettingsPage extends ConsumerWidget {
                 PaintingBinding.instance.imageCache.clear();
                 await PreviewCache.clear();
                 await PhotoManager.clearFileCache();
+                s.discovery.clear();
                 await s.db.delete('scans');
                 if (context.mounted) say(context, 'Cache cleared.');
               } catch (_) {
@@ -261,11 +262,11 @@ class SettingsPage extends ConsumerWidget {
           ),
           ListTile(
             title: const Text('Version & licences'),
-            subtitle: const Text('Sift 1.0.1 (2)'),
+            subtitle: const Text('Sift 1.1.0 (3)'),
             onTap: () => showLicensePage(
               context: context,
               applicationName: 'Sift',
-              applicationVersion: '1.0.1 (2)',
+              applicationVersion: '1.1.0 (3)',
               applicationIcon: const Mark(size: 54),
             ),
           ),

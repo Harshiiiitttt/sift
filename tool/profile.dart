@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sift/main.dart';
+import 'package:sift/discovery.dart';
 import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
 import 'package:sift/session.dart';
@@ -157,5 +158,17 @@ Future<void> main() async {
       );
     }
   }
+  mark('swipes-finished');
+  final owner = Object();
+  final scan = s.discovery;
+  final timer = Stopwatch()..start();
+  scan.watch(owner, SmartMode.duplicates);
+  bool found() =>
+      scan.groups[SmartMode.duplicates]!.values.any((g) => g.length > 1);
+  await waitFor(() => found() || !scan.busy(SmartMode.duplicates));
+  mark(
+    'duplicates-found-${found()}-${timer.elapsedMilliseconds}ms-scanning-${scan.busy(SmartMode.duplicates)}',
+  );
+  scan.leave(owner);
   mark('done');
 }

@@ -21,6 +21,10 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "sift/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "freeBytes" -> worker.execute {
+                        val free = runCatching { android.os.StatFs(filesDir.path).availableBytes }.getOrNull()
+                        runOnUiThread { result.success(free) }
+                    }
                     "zone" -> result.success(TimeZone.getDefault().id)
                     "read" -> worker.execute {
                         try {
@@ -56,5 +60,3 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 }
-
-

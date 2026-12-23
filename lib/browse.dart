@@ -10,6 +10,7 @@ import 'gallery.dart';
 import 'media.dart';
 import 'session.dart';
 import 'smart.dart';
+import 'discovery.dart' show largeFeed;
 import 'store.dart';
 
 class HomePage extends ConsumerWidget {
@@ -186,7 +187,7 @@ class HomePage extends ConsumerWidget {
                         style: style(13, 500, colors.muted),
                       ),
                       Text(
-                        '${bytes(s.recovered)} recovered',
+                        '${bytes(s.recovered)} deleted',
                         style: style(13, 500, colors.muted),
                       ),
                     ],
@@ -198,7 +199,11 @@ class HomePage extends ConsumerWidget {
               ListTile(
                 onTap: () => context.push('/pending'),
                 leading: Icon(LucideIcons.trash2, color: colors.coral),
-                title: Text('${pending.length} pending deletion'),
+                title: Text('${s.marked.types} marked'),
+                subtitle: Text(
+                  '${s.marked.weight} estimated savings',
+                  style: style(15, 650, colors.lime),
+                ),
                 trailing: const Icon(LucideIcons.chevronRight),
               ),
             Heading(
@@ -406,7 +411,12 @@ class CleanPage extends ConsumerWidget {
           ),
           GroupTile(s.memories, s, title: 'Forgotten memories'),
           const Heading('Smart clean'),
-          GroupTile(large, s, title: 'Large files · 50 MB+'),
+          GroupTile(
+            large,
+            s,
+            title: largeFeed,
+            onTap: () => begin(context, s, largeFeed, large, feed: largeFeed),
+          ),
           for (final mode in SmartMode.values)
             ListTile(
               leading: Icon(mode.icon),
@@ -529,7 +539,7 @@ class StatsPage extends ConsumerWidget {
                     style: style(40, 710, context.ink.lime),
                   ),
                   Text(
-                    'Recovered from ${s.deleted} confirmed deletions',
+                    'Size of ${s.deleted} confirmed deletions. Space may remain in system trash.',
                     style: style(15, 550),
                   ),
                   const SizedBox(height: 6),
@@ -539,7 +549,7 @@ class StatsPage extends ConsumerWidget {
                   ),
                   gap,
                   Text(
-                    '${bytes(s.pending.fold<int>(0, (n, m) => n + m.size))} estimated savings pending',
+                    '${s.marked.weight} estimated savings pending',
                     style: style(14, 550, context.ink.coral),
                   ),
                   const SizedBox(height: 26),

@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:sqflite/sqflite.dart';
 import 'gallery.dart';
+import 'totals.dart';
+import 'discovery.dart';
 
 final siftProvider = ChangeNotifierProvider<Sift>(
   (ref) => throw StateError('Database not opened'),
@@ -46,6 +48,10 @@ class Round {
       .where((a) => a['decision'] == Decision.trash.name)
       .fold(0, (n, a) => n + (a['bytes'] as int));
   int cursor = 0;
+  String? source;
+  int cap = 0;
+  late final knownKeys = keys.toSet();
+  bool get growing => source != null && (cap == 0 || keys.length < cap);
 }
 
 class Sift extends ChangeNotifier {
@@ -61,7 +67,51 @@ class Sift extends ChangeNotifier {
       }
     };
   }
+  late final discovery = Discovery(this);
+  @override
+  void dispose() {
+    discovery.dispose();
+    super.dispose();
+  }
+
+  final favourites = <String>{};
+  MediaTotals marked = MediaTotals();
   final Database db;
+  Future<void> favourite(Iterable<Media> items, bool enabled) async {
+    if (deleting) return;
+    final keys = items.map((m) => m.key).where(byKey.containsKey).toSet();
+    final batch = db.batch();
+    for (final key in keys) {
+      if (enabled) {
+        batch.insert('favourites', {
+          'media': key,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      } else {
+        batch.delete('favourites', where: 'media=?', whereArgs: [key]);
+      }
+    }
+    await batch.commit(noResult: true);
+    if (enabled) {
+      favourites.addAll(keys);
+    } else {
+      favourites.removeAll(keys);
+    }
+    notifyListeners();
+  }
+
+  static Future<void> _upgrade3(Database db) async {
+    await db.execute('CREATE TABLE favourites(media TEXT PRIMARY KEY)');
+    await db.execute(
+      "INSERT INTO favourites SELECT media FROM events WHERE id IN (SELECT max(id) FROM events GROUP BY media) AND decision='star' AND media NOT IN (SELECT media FROM removals)",
+    );
+    await db.execute(
+      'ALTER TABLE events ADD COLUMN addedStar INTEGER DEFAULT 0',
+    );
+    await db.execute("UPDATE events SET addedStar=1 WHERE decision='star'");
+    await db.execute('ALTER TABLE sessions ADD COLUMN source TEXT');
+    await db.execute('ALTER TABLE sessions ADD COLUMN cap INTEGER DEFAULT 0');
+  }
+
   final Gallery gallery;
   final prefs = <String, dynamic>{};
   final states = <String, Decision>{};
@@ -106,9 +156,10 @@ class Sift extends ChangeNotifier {
     }
     if (m.size >= 50000000) _progress[large] = (_progress[large] ?? 0) + delta;
     if (states[m.key] == Decision.trash) {
+      if (!_pending.containsKey(m.key)) marked.change(m, 1);
       _pending[m.key] = m;
     } else {
-      _pending.remove(m.key);
+      if (_pending.remove(m.key) != null) marked.change(m, -1);
     }
   }
 
@@ -135,9 +186,10 @@ class Sift extends ChangeNotifier {
     final db = await (factory ?? databaseFactory).openDatabase(
       path ?? inMemoryDatabasePath,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onUpgrade: (db, old, version) async {
           if (old < 2) await Catalog.create(db);
+          if (old < 3) await _upgrade3(db);
         },
         onCreate: (db, _) async {
           await db.execute(
@@ -157,6 +209,7 @@ class Sift extends ChangeNotifier {
             'CREATE TABLE scans (media TEXT PRIMARY KEY, hash TEXT, visual INTEGER, focus REAL)',
           );
           await Catalog.create(db);
+          await _upgrade3(db);
         },
       ),
     );
@@ -169,6 +222,9 @@ class Sift extends ChangeNotifier {
   }
 
   Future<void> _history() async {
+    favourites.addAll(
+      (await db.query('favourites')).map((e) => e['media'] as String),
+    );
     final grouped = <int, List<RowData>>{};
     // Load one current decision per revision. Historical actions are only
     // needed for undo in open sessions, not for the statistics list.
@@ -191,14 +247,17 @@ class Sift extends ChangeNotifier {
       final done = row['done'] == 1;
       rounds.add(
         Round(
-          id,
-          row['label'] as String,
-          done ? [] : List<String>.from(jsonDecode(row['items'] as String)),
-          row['started'] as int,
-          row['elapsed'] as int,
-          done,
-          grouped[id] ?? [],
-        )..archivedCount = done ? row['n'] as int : 0,
+            id,
+            row['label'] as String,
+            done ? [] : List<String>.from(jsonDecode(row['items'] as String)),
+            row['started'] as int,
+            row['elapsed'] as int,
+            done,
+            grouped[id] ?? [],
+          )
+          ..source = row['source'] as String?
+          ..cap = (row['cap'] as int)
+          ..archivedCount = done ? row['n'] as int : 0,
       );
     }
     for (final row in await db.query('removals')) {
@@ -233,6 +292,7 @@ class Sift extends ChangeNotifier {
     byKey = {};
     months = {};
     _pending.clear();
+    marked = MediaTotals();
     _progress.clear();
     images = [];
     large = [];
@@ -315,6 +375,7 @@ class Sift extends ChangeNotifier {
       if (progressive &&
           media.length == result.media.length &&
           media.isNotEmpty) {
+        discovery.handoff(media, result.media);
         media = result.media;
       } else if (!identical(media, result.media)) {
         _index(result.media);
@@ -336,7 +397,12 @@ class Sift extends ChangeNotifier {
     }
   }
 
-  Future<Round?> start(String label, Iterable<Media> source, int limit) async {
+  Future<Round?> start(
+    String label,
+    Iterable<Media> source,
+    int limit, {
+    String? feed,
+  }) async {
     final eligible = source.where(
       (m) => !states.containsKey(m.key) && (!m.video || flag('videos', true)),
     );
@@ -349,11 +415,42 @@ class Sift extends ChangeNotifier {
       'label': label,
       'items': jsonEncode(keys),
       'started': now,
+      'source': feed,
+      'cap': limit,
     });
-    final r = Round(id, label, keys, now, 0, false, []);
+    final r = Round(id, label, keys, now, 0, false, [])
+      ..source = feed
+      ..cap = limit;
     rounds.insert(0, r);
     notifyListeners();
     return r;
+  }
+
+  Future<void> extend(Round r, Iterable<Media> items) async {
+    if (r.done || !r.growing) return;
+    final extra = <String>{};
+    for (final m in items) {
+      if (r.cap > 0 && r.keys.length + extra.length >= r.cap) break;
+      if (byKey[m.key]?.scanKey == m.scanKey &&
+          !r.knownKeys.contains(m.key) &&
+          !states.containsKey(m.key) &&
+          (!m.video || flag('videos', true))) {
+        extra.add(m.key);
+      }
+    }
+    if (extra.isEmpty) return;
+    final changed = await db.update(
+      'sessions',
+      {
+        'items': jsonEncode([...r.keys, ...extra]),
+      },
+      where: 'id=? AND done=0',
+      whereArgs: [r.id],
+    );
+    if (changed == 0 || r.done) return;
+    r.keys.addAll(extra);
+    r.knownKeys.addAll(extra);
+    notifyListeners();
   }
 
   // Session time, decisions and the undo history commit together.
@@ -381,6 +478,9 @@ class Sift extends ChangeNotifier {
         'day': day,
         'session': round?.id,
         'video': m.video ? 1 : 0,
+        'addedStar': e.value == Decision.star && !favourites.contains(m.key)
+            ? 1
+            : 0,
       };
       rows.add(row);
       batch.insert('events', row);
@@ -393,9 +493,17 @@ class Sift extends ChangeNotifier {
         whereArgs: [round.id],
       );
     }
+    for (final row in rows) {
+      if (row['addedStar'] == 1) {
+        batch.insert('favourites', {
+          'media': row['media'],
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    }
     final ids = await batch.commit();
     for (int i = 0; i < rows.length; i++) {
       final row = {...rows[i], 'id': ids[i]};
+      if (row['addedStar'] == 1) favourites.add(row['media'] as String);
       final m = byKey[row['media']];
       final prior = states.containsKey(row['media']);
       _record(row);
@@ -418,7 +526,13 @@ class Sift extends ChangeNotifier {
     if (!canUndo(r)) return;
     final row = r.actions.last;
     final key = row['media'] as String;
-    await db.delete('events', where: 'id=?', whereArgs: [row['id']]);
+    final batch = db.batch()
+      ..delete('events', where: 'id=?', whereArgs: [row['id']]);
+    if (row['addedStar'] == 1) {
+      batch.delete('favourites', where: 'media=?', whereArgs: [key]);
+    }
+    await batch.commit(noResult: true);
+    if (row['addedStar'] == 1) favourites.remove(key);
     r.actions.removeLast();
     r.cursor = r.keys.indexOf(key);
     states.remove(key);
@@ -454,7 +568,10 @@ class Sift extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<int> deleteSelected(Set<String> selection) async {
+  Future<int> deleteSelected(
+    Set<String> selection, {
+    void Function(List<Media>)? onConfirmed,
+  }) async {
     if (deleting || loading) return 0;
     final chosen = pending.where((m) => selection.contains(m.key)).toList();
     if (chosen.isEmpty) return 0;
@@ -473,15 +590,18 @@ class Sift extends ChangeNotifier {
             'bytes': m.size,
             'day': dayKey(DateTime.now()),
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          b.delete('favourites', where: 'media=?', whereArgs: [m.key]);
           b.delete('scans', where: 'media=?', whereArgs: [m.scanKey]);
         }
         await b.commit(noResult: true);
         for (final m in confirmed) {
+          favourites.remove(m.key);
           states.remove(m.key);
           recovered += m.size;
           deleted++;
           count++;
         }
+        onConfirmed?.call(confirmed);
         if (confirmed.length != group.length) break;
       }
     } catch (_) {
@@ -504,10 +624,18 @@ class Sift extends ChangeNotifier {
 
   Future<void> reset() async {
     final batch = db.batch();
-    for (final table in ['events', 'sessions', 'removals', 'scans']) {
+    discovery.clear();
+    for (final table in [
+      'favourites',
+      'events',
+      'sessions',
+      'removals',
+      'scans',
+    ]) {
       batch.delete(table);
     }
     await batch.commit(noResult: true);
+    favourites.clear();
     rounds.clear();
     states.clear();
     reviews.clear();

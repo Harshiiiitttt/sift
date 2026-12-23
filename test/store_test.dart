@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/store.dart';
+import 'package:sift/discovery.dart';
+import 'package:sift/totals.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Media sample(int id, {int revision = 5}) => Media(
@@ -58,6 +60,51 @@ void main() {
   tearDown(() async {
     await s.db.close();
     await temp.delete(recursive: true);
+  });
+  test('favourites persist independently of review and deletion', () async {
+    final video = s.media.last;
+    await s.favourite([video], true);
+    expect(s.reviewed, 0);
+    final round = (await s.start('Test', [video], 10))!;
+    await s.decide({video: Decision.star}, round: round);
+    await s.undo(round);
+    expect(s.favourites.contains(video.key), true);
+    await s.decide({video: Decision.trash}, round: round);
+    await s.db.close();
+    s = await open();
+    await s.refresh();
+    expect(s.marked.types, '1 video');
+    expect(s.marked.size, 300);
+    expect(s.favourites.single, video.key);
+    await s.favourite([video], false);
+    expect(s.pending.single.key, video.key);
+    gallery.allow = 1;
+    final receipt = MediaTotals();
+    await s.deleteSelected(
+      {video.key},
+      onConfirmed: (items) {
+        for (final m in items) {
+          receipt.change(m, 1);
+        }
+      },
+    );
+    expect(receipt.videos, 1);
+    expect(receipt.size, 300);
+    expect(s.marked.count, 0);
+  });
+  test('a growing queue preserves order, cap and restart progress', () async {
+    final r = (await s.start(blurFeed, s.images.take(1), 2, feed: blurFeed))!;
+    await s.decide({s.images.first: Decision.keep}, round: r);
+    await s.extend(r, s.media);
+    await s.extend(r, s.media);
+    expect(r.keys.length, 2);
+    await s.db.close();
+    s = await open();
+    await s.refresh();
+    final restored = s.unfinished.single;
+    expect(restored.source, blurFeed);
+    expect(restored.growing, false);
+    expect(s.upcoming(restored).single.key, s.media[1].key);
   });
   test('resume, undo, and reset never touch original files', () async {
     await s.set('videos', false);

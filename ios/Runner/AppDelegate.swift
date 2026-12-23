@@ -13,7 +13,13 @@ import Photos
     if let controller = window?.rootViewController as? FlutterViewController {
       FlutterMethodChannel(name: "sift/device", binaryMessenger: controller.binaryMessenger)
         .setMethodCallHandler { call, result in
-          if call.method == "zone" {
+          if call.method == "freeBytes" {
+            DispatchQueue.global(qos: .utility).async {
+              let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+              let bytes = attributes?[.systemFreeSize] as? NSNumber
+              DispatchQueue.main.async { result(bytes) }
+            }
+          } else if call.method == "zone" {
             result(TimeZone.current.identifier)
           } else if call.method == "inventory" {
             DispatchQueue.global(qos: .utility).async {

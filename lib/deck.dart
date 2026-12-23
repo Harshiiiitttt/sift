@@ -69,6 +69,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   Offset offset = Offset.zero;
   bool busy = false;
   bool dragging = false;
+  bool favouriteThreshold = false;
   Key? dragKey;
   double width = 300;
   Decision get left => widget.reverse ? Decision.keep : Decision.trash;
@@ -97,7 +98,9 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   Future<void> move(Offset end, {bool spring = false, double speed = 0}) async {
     final start = offset;
     void tick() {
-      setState(() => offset = Offset.lerp(start, end, motion.value)!);
+      setState(
+        () => offset = Offset.lerp(start, end, motion.value.clamp(0.0, 1.0))!,
+      );
     }
 
     motion.value = 0;
@@ -143,7 +146,9 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         await move(Offset.zero, spring: true);
         return;
       }
-      if (widget.haptics) HapticFeedback.lightImpact();
+      if (widget.haptics && (d != Decision.star || !favouriteThreshold)) {
+        HapticFeedback.lightImpact();
+      }
       final screen = MediaQuery.sizeOf(context);
       final target = d == Decision.star
           ? Offset(offset.dx, -screen.height)
@@ -270,11 +275,25 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                     onPanStart: (_) {
                       if (!busy) {
                         dragKey = widget.cards.first.key;
+                        favouriteThreshold = false;
                         dragging = true;
                       }
                     },
                     onPanUpdate: (e) {
-                      if (dragging && !busy) setState(() => offset += e.delta);
+                      if (!dragging || busy) return;
+                      setState(() => offset += e.delta);
+                      final reached =
+                          direction(
+                            offset,
+                            Offset.zero,
+                            width,
+                            widget.reverse,
+                          ) ==
+                          Decision.star;
+                      if (reached && !favouriteThreshold && widget.haptics) {
+                        HapticFeedback.selectionClick();
+                      }
+                      favouriteThreshold = reached;
                     },
                     onPanCancel: () {
                       if (dragging) complete(null);

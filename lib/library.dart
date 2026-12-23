@@ -6,6 +6,7 @@ import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
 import 'store.dart';
+import 'totals.dart';
 
 class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({super.key});
@@ -24,22 +25,116 @@ enum Collection {
   final String label;
 }
 
-class _LibraryPageState extends ConsumerState<LibraryPage> {
+class _LibraryPageState extends ConsumerState<LibraryPage>
+    with SingleTickerProviderStateMixin {
   Collection tab = Collection.all;
   Set<String>? album;
   String title = '', search = '', filter = 'All media', order = 'Newest';
+  final grid = GlobalKey();
+  late final edge = createTicker(autoScroll);
+  Offset? finger;
+  int? anchor, last;
+  bool adding = true;
+  int columnsNow = 3;
+  List<Media> visible = const [];
+  final original = <String>{};
+  MediaTotals totals = MediaTotals();
+  Duration? tick;
+  void stop() {
+    finger = null;
+    anchor = last = null;
+    original.clear();
+    edge.stop();
+    tick = null;
+    if (mounted && selected.isEmpty && picking) setState(() => picking = false);
+  }
+
+  RenderBox? get box => grid.currentContext?.findRenderObject() as RenderBox?;
+  void autoScroll(Duration time) {
+    final b = box;
+    if (finger == null || b == null || !scroll.hasClients) {
+      stop();
+      return;
+    }
+    final y = b.globalToLocal(finger!).dy;
+    final speed = y < 60
+        ? y - 60
+        : y > b.size.height - 60
+        ? y - b.size.height + 60
+        : 0.0;
+    final dt = (time - (tick ?? time)).inMicroseconds.clamp(0, 32000) / 1e6;
+    tick = time;
+    if (speed == 0) {
+      edge.stop();
+      tick = null;
+      return;
+    }
+    final to = (scroll.offset + speed.clamp(-60, 60) * dt * 15).clamp(
+      0.0,
+      scroll.position.maxScrollExtent,
+    );
+    if (to != scroll.offset) {
+      scroll.jumpTo(to);
+      drag(finger!);
+    }
+  }
+
+  void select(Media m, bool value) {
+    if (value ? selected.add(m.key) : selected.remove(m.key)) {
+      totals.change(m, value ? 1 : -1);
+    }
+  }
+
+  void drag(Offset point, {bool start = false}) {
+    final b = box;
+    if (b == null || !scroll.hasClients || visible.isEmpty) return;
+    finger = point;
+    final p = b.globalToLocal(point);
+    final step = (b.size.width + 3) / columnsNow;
+    final col = (p.dx / step).floor().clamp(0, columnsNow - 1);
+    final row = ((scroll.offset + p.dy.clamp(0.0, b.size.height - 1)) / step)
+        .floor();
+    final i = (row * columnsNow + col).clamp(0, visible.length - 1);
+    if (start) {
+      anchor = i;
+      last = null;
+      original
+        ..clear()
+        ..addAll(selected);
+      adding = !selected.contains(visible[i].key);
+    }
+    if (anchor == null) return;
+    if (last != i) {
+      final a = anchor!, old = last ?? a;
+      setState(() {
+        picking = true;
+        for (int k = old < i ? old : i; k <= (old > i ? old : i); k++) {
+          final m = visible[k];
+          select(m, (k - a) * (k - i) <= 0 ? adding : original.contains(m.key));
+        }
+        last = i;
+      });
+    }
+    if (!edge.isActive && (p.dy < 60 || p.dy > b.size.height - 60)) {
+      edge.start();
+    }
+  }
+
+  int revision = -1;
   final selected = <String>{};
   bool picking = false, loading = false;
   final input = TextEditingController();
   final scroll = ScrollController();
   @override
   void dispose() {
+    edge.dispose();
     input.dispose();
     scroll.dispose();
     super.dispose();
   }
 
   void reset() {
+    totals = MediaTotals();
     selected.clear();
     picking = false;
     if (scroll.hasClients) scroll.jumpTo(0);
@@ -80,7 +175,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     }
     final items = s.media.where((m) {
       if (album != null && !album!.contains(m.key)) return false;
-      if (tab == Collection.stars && s.states[m.key] != Decision.star) {
+      if (tab == Collection.stars && !s.favourites.contains(m.key)) {
         return false;
       }
       if (tab == Collection.reviewed && !s.states.containsKey(m.key)) {
@@ -102,21 +197,32 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   void toggle(Media m) => setState(() {
-    if (!selected.remove(m.key)) selected.add(m.key);
+    select(m, !selected.contains(m.key));
     picking = selected.isNotEmpty;
   });
   Future<void> act(Sift s, Decision action) async {
-    await s.decide({
-      for (final k in selected)
-        if (s.byKey[k] != null) s.byKey[k]!: action,
-    });
+    final removeStars =
+        action == Decision.star && selected.every(s.favourites.contains);
+    if (action == Decision.star) {
+      await s.favourite(
+        selected.map((k) => s.byKey[k]).whereType<Media>(),
+        !removeStars,
+      );
+    } else {
+      await s.decide({
+        for (final k in selected)
+          if (s.byKey[k] != null) s.byKey[k]!: action,
+      });
+    }
     if (!mounted) return;
     setState(() {
       picking = false;
+      totals = MediaTotals();
       selected.clear();
     });
     say(context, switch (action) {
-      Decision.star => 'Saved to Sift favourites.',
+      Decision.star =>
+        removeStars ? 'Removed from favourites.' : 'Saved to Sift favourites.',
       Decision.keep => 'Kept in your gallery.',
       Decision.trash => 'Marked for review. No files deleted.',
     });
@@ -128,8 +234,27 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
         ? ref.watch(siftProvider)
         : ref.read(siftProvider);
     final albums = tab == Collection.albums && album == null;
-    final items = albums ? <Media>[] : filtered(s);
+    final items = albums
+        ? <Media>[]
+        : finger != null && revision == s.revision
+        ? visible
+        : filtered(s);
     final columns = s.prefs['grid'] as int? ?? 3;
+    if (revision != s.revision) {
+      revision = s.revision;
+      if (finger != null) {
+        finger = null;
+        anchor = last = null;
+        edge.stop();
+        tick = null;
+      }
+      selected.removeWhere((key) => !s.byKey.containsKey(key));
+      totals = MediaTotals(selected.map((k) => s.byKey[k]).whereType<Media>());
+    }
+    visible = items;
+    columnsNow = columns;
+    final removeStars =
+        selected.isNotEmpty && selected.every(s.favourites.contains);
     final folders = s.albums
         .where((p) => p.name.toLowerCase().contains(search))
         .toList();
@@ -156,16 +281,25 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                         : title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: style(picking || album != null ? 21 : 32, 710),
+                    style: style(
+                      picking
+                          ? 15
+                          : album != null
+                          ? 21
+                          : 32,
+                      710,
+                    ),
                   ),
                 ),
                 if (picking) ...[
                   IconButton(
                     tooltip: 'Select all visible',
                     icon: const Icon(LucideIcons.listChecks),
-                    onPressed: () => setState(
-                      () => selected.addAll(items.map((m) => m.key)),
-                    ),
+                    onPressed: () => setState(() {
+                      for (final m in items) {
+                        select(m, true);
+                      }
+                    }),
                   ),
                   IconButton(
                     tooltip: 'Keep',
@@ -173,8 +307,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                     onPressed: () => act(s, Decision.keep),
                   ),
                   IconButton(
-                    tooltip: 'Favourite',
-                    icon: Icon(LucideIcons.heart, color: context.ink.gold),
+                    tooltip: removeStars ? 'Unfavourite' : 'Favourite',
+                    icon: Icon(
+                      removeStars ? Icons.favorite : LucideIcons.heart,
+                      color: context.ink.gold,
+                    ),
                     onPressed: () => act(s, Decision.star),
                   ),
                   IconButton(
@@ -187,6 +324,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                     icon: const Icon(LucideIcons.x),
                     onPressed: () => setState(() {
                       picking = false;
+                      totals = MediaTotals();
                       selected.clear();
                     }),
                   ),
@@ -244,7 +382,18 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
               ],
             ),
           ),
-          if (!picking) ...[
+          if (picking)
+            SizedBox(
+              height: 96,
+              child: Center(
+                child: Text(
+                  "${totals.types} · ${totals.weight}",
+                  textAlign: TextAlign.center,
+                  style: style(17, 680, context.ink.lime),
+                ),
+              ),
+            )
+          else ...[
             Padding(
               padding: gutter,
               child: TextField(
@@ -339,91 +488,104 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           : 'Try another search or filter.',
                     ),
                   )
-                : GridView.builder(
-                    controller: scroll,
-                    itemCount: items.length,
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: columns,
-                      crossAxisSpacing: 3,
-                      mainAxisSpacing: 3,
-                    ),
-                    itemBuilder: (context, i) {
-                      final m = items[i];
-                      final active = selected.contains(m.key);
-                      final state = s.states[m.key];
-                      return Semantics(
-                        label: m.title,
-                        selected: active,
-                        button: true,
-                        child: GestureDetector(
+                : GestureDetector(
+                    key: grid,
+                    onLongPressStart: (d) =>
+                        drag(d.globalPosition, start: true),
+                    onLongPressMoveUpdate: (d) => drag(d.globalPosition),
+                    onLongPressEnd: (_) => stop(),
+                    onLongPressCancel: stop,
+                    child: GridView.builder(
+                      padding: EdgeInsets.zero,
+                      controller: scroll,
+                      itemCount: items.length,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        crossAxisSpacing: 3,
+                        mainAxisSpacing: 3,
+                      ),
+                      itemBuilder: (context, i) {
+                        final m = items[i];
+                        final active = selected.contains(m.key);
+                        final state = s.states[m.key] == Decision.trash
+                            ? Decision.trash
+                            : s.favourites.contains(m.key)
+                            ? Decision.star
+                            : null;
+                        return Semantics(
+                          label: m.title,
                           onLongPress: () => toggle(m),
-                          onTap: () =>
-                              picking ? toggle(m) : preview(context, m),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              MediaTile(m, size: columns == 2 ? 560 : 320),
-                              if (active)
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    border: Border.all(
-                                      color: context.ink.lime,
-                                      width: 4,
+                          selected: active,
+                          button: true,
+                          child: GestureDetector(
+                            onTap: () =>
+                                picking ? toggle(m) : preview(context, m),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                MediaTile(m, size: columns == 2 ? 560 : 320),
+                                if (active)
+                                  DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: context.ink.lime,
+                                        width: 4,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              if (!picking &&
-                                  (state == Decision.star ||
-                                      state == Decision.trash))
-                                Positioned(
-                                  left: 4,
-                                  top: 4,
-                                  child: CircleAvatar(
-                                    radius: 12,
-                                    backgroundColor: Colors.black54,
-                                    child: Icon(
-                                      state == Decision.star
-                                          ? LucideIcons.heart
-                                          : LucideIcons.trash2,
-                                      size: 15,
-                                      color: state == Decision.star
-                                          ? InkSet.dark.gold
-                                          : InkSet.dark.coral,
+                                if (!picking &&
+                                    (state == Decision.star ||
+                                        state == Decision.trash))
+                                  Positioned(
+                                    left: 4,
+                                    top: 4,
+                                    child: CircleAvatar(
+                                      radius: 12,
+                                      backgroundColor: Colors.black54,
+                                      child: Icon(
+                                        state == Decision.star
+                                            ? LucideIcons.heart
+                                            : LucideIcons.trash2,
+                                        size: 15,
+                                        color: state == Decision.star
+                                            ? InkSet.dark.gold
+                                            : InkSet.dark.coral,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              if (picking)
-                                Positioned(
-                                  right: 5,
-                                  top: 5,
-                                  child: CircleAvatar(
-                                    radius: 12,
-                                    backgroundColor: active
-                                        ? context.ink.lime
-                                        : Colors.black38,
-                                    child: Icon(
-                                      active
-                                          ? LucideIcons.check
-                                          : LucideIcons.circle,
-                                      size: 18,
-                                      color: active
-                                          ? context.ink.contrast
-                                          : Colors.white,
+                                if (picking)
+                                  Positioned(
+                                    right: 5,
+                                    top: 5,
+                                    child: CircleAvatar(
+                                      radius: 12,
+                                      backgroundColor: active
+                                          ? context.ink.lime
+                                          : Colors.black38,
+                                      child: Icon(
+                                        active
+                                            ? LucideIcons.check
+                                            : LucideIcons.circle,
+                                        size: 18,
+                                        color: active
+                                            ? context.ink.contrast
+                                            : Colors.white,
+                                      ),
                                     ),
                                   ),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
           ),
           if (!picking && !albums)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Text(
-                '${items.length} items  ·  Hold to select',
+                '${items.length} items  ·  Hold and drag to select',
                 style: style(12, 500, context.ink.muted),
               ),
             ),

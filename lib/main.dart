@@ -114,7 +114,17 @@ class _AppState extends ConsumerState<App> {
   void initState() {
     super.initState();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 48 * 1024 * 1024;
-    life = AppLifecycleListener(onResume: refresh);
+    final scan = ref.read(siftProvider).discovery;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) scan.start();
+    });
+    life = AppLifecycleListener(
+      onPause: () => scan.paused = true,
+      onResume: () {
+        scan.paused = false;
+        refresh();
+      },
+    );
     PhotoManager.addChangeCallback(changed);
     if (ref.read(siftProvider).flag('onboarded')) {
       scheduleMicrotask(() {

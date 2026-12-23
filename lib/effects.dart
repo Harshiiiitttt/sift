@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_drawing/path_drawing.dart';
 import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
+import 'store.dart';
 import 'totals.dart';
 
 // SVG path data in a 48 × 48 viewBox, parsed once. The lid rotates about
@@ -52,6 +54,83 @@ class ActionGlyph extends CustomPainter {
       old.color != color || old.lid != lid || old.check != check;
 }
 
+// Storage used before and after a cleanup, on one bar.
+class BeforeAfter extends StatelessWidget {
+  const BeforeAfter(this.before, this.after, {super.key});
+  final int before, after;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    // Add decimals when a small saving would round to the same figure.
+    int digits = 1;
+    while (digits < 3 && bytes(before, digits) == bytes(after, digits)) {
+      digits++;
+    }
+    Widget label(String name, Widget value) => Flexible(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('$name  ', style: style(12, 480, c.muted)),
+            value,
+          ],
+        ),
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            label('Before', Text(bytes(before, digits), style: style(12, 620))),
+            label(
+              'After',
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: before + .0, end: after + .0),
+                duration: context.time(Motion.storage),
+                curve: Curves.easeOutCubic,
+                builder: (_, v, _) => Text(
+                  bytes(v.round(), digits),
+                  semanticsLabel: bytes(after, digits),
+                  style: style(12, 620, c.leafText).copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        ExcludeSemantics(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 1, end: before <= 0 ? 1 : after / before),
+            duration: context.time(Motion.progress),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, _) => ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: ColoredBox(
+                color: c.coral,
+                child: SizedBox(
+                  height: 7,
+                  width: double.infinity,
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    // Keep even a small saving visible.
+                    widthFactor: v == 1 ? 1 : v.clamp(0.0, .985),
+                    child: ColoredBox(color: c.lime),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class DeletionStatus extends StatefulWidget {
   const DeletionStatus(
     this.items,
@@ -60,11 +139,15 @@ class DeletionStatus extends StatefulWidget {
     this.delta,
     this.dismiss, {
     super.key,
+    this.before = 0,
+    this.milestone = 0,
   });
   final List<Media> items;
   final MediaTotals confirmed;
   final bool done;
   final int? delta;
+  // Gallery size before this deletion, and a milestone it passed, if any.
+  final int before, milestone;
   final VoidCallback dismiss;
   @override
   State<DeletionStatus> createState() => _DeletionStatusState();
@@ -240,6 +323,28 @@ class _DeletionStatusState extends State<DeletionStatus>
                         '${result.types} deleted',
                         textAlign: TextAlign.center,
                       ),
+                      if (widget.before > 0 && result.size > 0) ...[
+                        gap,
+                        BeforeAfter(
+                          widget.before,
+                          math.max(0, widget.before - result.size),
+                        ),
+                      ],
+                      if (widget.milestone > 0) ...[
+                        gap,
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(begin: .85, end: 1),
+                          duration: context.time(Motion.badge),
+                          curve: Curves.easeOutBack,
+                          builder: (_, v, child) =>
+                              Transform.scale(scale: v, child: child),
+                          child: Pill(
+                            'Milestone reached · ${milestoneLabel(widget.milestone)} freed',
+                            lime: true,
+                            icon: LucideIcons.award,
+                          ),
+                        ),
+                      ],
                       if (delta != null) ...[
                         gap,
                         Pill(

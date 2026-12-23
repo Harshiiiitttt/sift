@@ -20,6 +20,21 @@ const sizes = {
   0: 'Unlimited',
 };
 
+// How far a card travels before a swipe counts, as a share of its width.
+const sensitivities = {'relaxed': .36, 'balanced': .28, 'sensitive': .21};
+
+const milestones = [
+  100000000,
+  500000000,
+  1000000000,
+  5000000000,
+  10000000000,
+  25000000000,
+];
+int milestoneFor(int freed) =>
+    milestones.lastWhere((m) => m <= freed, orElse: () => 0);
+String milestoneLabel(int size) => bytes(size).replaceFirst('.0', '');
+
 enum Decision { keep, trash, star }
 
 typedef RowData = Map<String, Object?>;
@@ -145,16 +160,19 @@ class Sift extends ChangeNotifier {
       : _progress[group] ??
             group.where((m) => states.containsKey(m.key)).length;
   void _progressFor(Media m, int delta) {
-    final month = months[m.month];
-    if (month != null) _progress[month] = (_progress[month] ?? 0) + delta;
     reviewed += delta;
-    if (!m.video) {
+    final listed = !isProtected(m);
+    final month = listed ? months[m.month] : null;
+    if (month != null) _progress[month] = (_progress[month] ?? 0) + delta;
+    if (listed && !m.video) {
       _progress[images] = (_progress[images] ?? 0) + delta;
       if (m.date.isBefore(_cutoff)) {
         _progress[memories] = (_progress[memories] ?? 0) + delta;
       }
     }
-    if (m.size >= 50000000) _progress[large] = (_progress[large] ?? 0) + delta;
+    if (listed && m.size >= 50000000) {
+      _progress[large] = (_progress[large] ?? 0) + delta;
+    }
     if (states[m.key] == Decision.trash) {
       if (!_pending.containsKey(m.key)) marked.change(m, 1);
       _pending[m.key] = m;
@@ -163,12 +181,142 @@ class Sift extends ChangeNotifier {
     }
   }
 
+  // Protection is stored by asset id, so it survives edits and applies from the
+  // first page of the next launch.
+  final _shield = <String>{};
+  int shielded = 0;
+  Set<String> get protectedAlbums => {
+    for (final id in prefs['protectedAlbums'] as List? ?? const [])
+      id as String,
+  };
+  Map<String, dynamic> get _protectedMedia =>
+      prefs['protectedMedia'] as Map<String, dynamic>? ?? const {};
+  bool isProtected(Media m) => _shield.contains(m.id);
+  void _loadShield() {
+    _shield.clear();
+    for (final id in protectedAlbums) {
+      _shield.addAll((_protectedMedia[id] as List? ?? const []).cast<String>());
+    }
+  }
+
+  Future<List<String>> _members(AssetPathEntity album) async =>
+      (await gallery.album(album)).map((k) => k.split('|').first).toList()
+        ..sort();
+
+  Future<void> protect(AssetPathEntity album, bool enabled) async {
+    final members = enabled ? await _members(album) : const <String>[];
+    // Read the current lists after the wait. Another album may have changed.
+    await _saveProtection(
+      {...protectedAlbums}..remove(album.id),
+      {..._protectedMedia}..remove(album.id),
+      enabled ? {album.id: members} : const {},
+    );
+    _index(media);
+    notifyListeners();
+  }
+
+  Future<void> _saveProtection(
+    Set<String> ids,
+    Map<String, dynamic> media,
+    Map<String, List<String>> added,
+  ) async {
+    final values = {
+      'protectedAlbums': [...ids, ...added.keys],
+      'protectedMedia': {...media, ...added},
+    };
+    final batch = db.batch();
+    for (final e in values.entries) {
+      batch.insert('prefs', {
+        'name': e.key,
+        'value': jsonEncode(e.value),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    prefs.addAll(values);
+    _loadShield();
+    await batch.commit(noResult: true);
+  }
+
+  // Picks up photos added to or removed from protected albums. On failure the
+  // last known members stay protected.
+  Future<bool> _refreshShield() async {
+    final known = protectedAlbums;
+    if (known.isEmpty || !access) return false;
+    try {
+      final paths = await gallery.folders();
+      albums = paths;
+      _albumsDirty = false;
+      final fresh = <String, List<String>>{
+        for (final path in paths)
+          if (known.contains(path.id)) path.id: await _members(path),
+      };
+      final before = {..._shield};
+      await _saveProtection(
+        protectedAlbums.difference(fresh.keys.toSet()),
+        // Keep any album protected while this was reading.
+        {
+          for (final e in _protectedMedia.entries)
+            if (!known.contains(e.key)) e.key: e.value,
+        },
+        {
+          for (final e in fresh.entries)
+            if (protectedAlbums.contains(e.key)) e.key: e.value,
+        },
+      );
+      return before.length != _shield.length || !before.containsAll(_shield);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Photos taken on today's date in earlier years, still to be reviewed.
+  List<Media> _anniversaries = const [];
+  String _anniversaryKey = '';
+  List<Media> get onThisDay => memoriesOn(DateTime.now());
+  List<Media> memoriesOn(DateTime now) {
+    final key = '$revision/${dayKey(now)}';
+    if (key != _anniversaryKey) {
+      _anniversaryKey = key;
+      _anniversaries = [
+        for (final m in images)
+          if (m.date.month == now.month &&
+              m.date.day == now.day &&
+              m.date.year < now.year)
+            m,
+      ];
+    }
+    return [
+      for (final m in _anniversaries)
+        if (!states.containsKey(m.key)) m,
+    ];
+  }
+
+  // Highest cleanup milestone so far, and the one passed by the last deletion.
+  int get milestone => milestoneFor(recovered);
+  int reached = 0;
+
+  // Finished sessions keep only a count in memory, so read their decisions.
+  Future<Map<String, Decision>> decisions(Round r) async => {
+    for (final e in await db.query(
+      'events',
+      columns: ['media', 'decision'],
+      where: 'session=?',
+      whereArgs: [r.id],
+      orderBy: 'id',
+    ))
+      e['media'] as String: Decision.values.byName(e['decision'] as String),
+  };
+
+  double get swipeRatio =>
+      sensitivities[prefs['sensitivity']] ?? sensitivities['balanced']!;
+
   Iterable<Round> get unfinished =>
       rounds.where((r) => !r.done && upcoming(r).isNotEmpty);
   Iterable<Media> upcoming(Round r) sync* {
     for (int i = r.cursor; i < r.keys.length; i++) {
       final m = byKey[r.keys[i]];
-      if (m != null && !states.containsKey(m.key)) yield m;
+      if (m != null && !states.containsKey(m.key) && !isProtected(m)) {
+        yield m;
+      }
     }
   }
 
@@ -217,6 +365,7 @@ class Sift extends ChangeNotifier {
     for (final p in await db.query('prefs')) {
       model.prefs[p['name'] as String] = jsonDecode(p['value'] as String);
     }
+    model._loadShield();
     await model._history();
     return model;
   }
@@ -300,7 +449,7 @@ class Sift extends ChangeNotifier {
     _progress[images] = _progress[large] = _progress[memories] = 0;
     final now = DateTime.now();
     _cutoff = DateTime(now.year - 2, now.month, now.day);
-    videos = reviewed = totalBytes = unknownSizes = 0;
+    videos = reviewed = totalBytes = unknownSizes = shielded = 0;
     _append(list);
     media = list;
   }
@@ -311,14 +460,19 @@ class Sift extends ChangeNotifier {
     media.addAll(list);
     for (final m in list) {
       byKey[m.key] = m;
-      if (!m.video) {
-        images.add(m);
-        if (m.date.isBefore(_cutoff)) memories.add(m);
+      // Protected media stays in the library but out of every cleanup list.
+      if (isProtected(m)) {
+        shielded++;
+      } else {
+        if (!m.video) {
+          images.add(m);
+          if (m.date.isBefore(_cutoff)) memories.add(m);
+        }
+        if (m.size >= 50000000) large.add(m);
+        final month = months[m.month] ??= [];
+        month.add(m);
+        _progress[month] ??= 0;
       }
-      if (m.size >= 50000000) large.add(m);
-      final month = months[m.month] ??= [];
-      month.add(m);
-      _progress[month] ??= 0;
       if (states.containsKey(m.key)) _progressFor(m, 1);
       if (m.video) videos++;
       totalBytes += m.size;
@@ -380,6 +534,7 @@ class Sift extends ChangeNotifier {
       } else if (!identical(media, result.media)) {
         _index(result.media);
       }
+      if (await _refreshShield()) _index(media);
     } catch (_) {
       error = 'Could not read the gallery. Check access and try again.';
       _index([]);
@@ -404,7 +559,10 @@ class Sift extends ChangeNotifier {
     String? feed,
   }) async {
     final eligible = source.where(
-      (m) => !states.containsKey(m.key) && (!m.video || flag('videos', true)),
+      (m) =>
+          !states.containsKey(m.key) &&
+          !isProtected(m) &&
+          (!m.video || flag('videos', true)),
     );
     final keys = (limit == 0 ? eligible : eligible.take(limit))
         .map((m) => m.key)
@@ -434,6 +592,7 @@ class Sift extends ChangeNotifier {
       if (byKey[m.key]?.scanKey == m.scanKey &&
           !r.knownKeys.contains(m.key) &&
           !states.containsKey(m.key) &&
+          !isProtected(m) &&
           (!m.video || flag('videos', true))) {
         extra.add(m.key);
       }
@@ -576,6 +735,8 @@ class Sift extends ChangeNotifier {
     final chosen = pending.where((m) => selection.contains(m.key)).toList();
     if (chosen.isEmpty) return 0;
     deleting = true;
+    reached = 0;
+    final previous = milestone;
     notifyListeners();
     int count = 0;
     try {
@@ -609,6 +770,14 @@ class Sift extends ChangeNotifier {
     } finally {
       deleting = false;
       _again = false;
+      if (milestone > previous) {
+        reached = milestone;
+        try {
+          await set('milestone', reached);
+        } catch (_) {
+          // Recalculated from the deletion history next time.
+        }
+      }
       _index(
         media
             .where(
@@ -634,6 +803,7 @@ class Sift extends ChangeNotifier {
     ]) {
       batch.delete(table);
     }
+    batch.delete('prefs', where: 'name=?', whereArgs: ['milestone']);
     await batch.commit(noResult: true);
     favourites.clear();
     rounds.clear();
@@ -641,7 +811,8 @@ class Sift extends ChangeNotifier {
     reviews.clear();
     activity.clear();
     _index(media);
-    recovered = deleted = photos = 0;
+    prefs.remove('milestone');
+    recovered = deleted = photos = reached = 0;
     notifyListeners();
   }
 }

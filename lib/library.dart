@@ -1,5 +1,6 @@
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:intl/intl.dart';
+import 'package:photo_manager/photo_manager.dart' show AssetPathEntity;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
+import 'scrubber.dart';
 import 'store.dart';
 import 'totals.dart';
 
@@ -26,6 +28,9 @@ enum Collection {
   const Collection(this.label);
   final String label;
 }
+
+String tally(int n, String unit) =>
+    '${NumberFormat.decimalPattern().format(n)} $unit${n == 1 ? "" : "s"}';
 
 class _LibraryPageState extends ConsumerState<LibraryPage>
     with SingleTickerProviderStateMixin {
@@ -65,10 +70,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       return;
     }
     final y = b.globalToLocal(finger!).dy;
+    final bottom = b.size.height - context.navClearance;
     final speed = y < 60
         ? y - 60
-        : y > b.size.height - 60
-        ? y - b.size.height + 60
+        : y > bottom
+        ? y - bottom
         : 0.0;
     final dt = (time - (tick ?? time)).inMicroseconds.clamp(0, 32000) / 1e6;
     tick = time;
@@ -123,7 +129,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
         last = i;
       });
     }
-    if (!edge.isActive && (p.dy < 60 || p.dy > b.size.height - 60)) {
+    if (!edge.isActive &&
+        (p.dy < 60 || p.dy > b.size.height - context.navClearance)) {
       edge.start();
     }
   }
@@ -291,11 +298,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                               onPressed: () => switchTab(Collection.albums),
                             ),
                           Expanded(
-                            child: Text(
-                              album == null ? 'Library' : title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: style(album == null ? 32 : 21, 730),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  album == null ? 'Library' : title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: style(album == null ? 32 : 21, 730),
+                                ),
+                                Text(
+                                  tally(
+                                    albums ? folders.length : items.length,
+                                    albums ? 'album' : 'item',
+                                  ),
+                                  style: style(13, 500, context.ink.muted),
+                                ),
+                              ],
                             ),
                           ),
                           if (!albums) ...[
@@ -408,43 +427,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                           for (final c in Collection.values)
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
-                              child: Semantics(
+                              child: FilterPill(
+                                c.label,
                                 selected: c == tab,
-                                button: true,
-                                child: InkWell(
-                                  customBorder: const StadiumBorder(),
-                                  onTap: () => switchTab(c),
-                                  child: AnimatedContainer(
-                                    duration: context.motion,
-                                    curve: Curves.easeOutCubic,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 13,
-                                      vertical: 11,
-                                    ),
-                                    decoration: ShapeDecoration(
-                                      shape: StadiumBorder(
-                                        side: BorderSide(
-                                          color: c == tab
-                                              ? context.ink.lime
-                                              : context.ink.line,
-                                        ),
-                                      ),
-                                      color: c == tab
-                                          ? context.ink.lime
-                                          : context.ink.surface,
-                                    ),
-                                    child: Text(
-                                      c.label,
-                                      style: style(
-                                        13,
-                                        550,
-                                        c == tab
-                                            ? context.ink.contrast
-                                            : context.ink.text,
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                                onTap: () => switchTab(c),
                               ),
                             ),
                         ],
@@ -472,12 +458,29 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                                 20,
                                 10,
                               ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  DateFormat.yMMMM().format(first.date),
-                                  style: style(18, 660),
-                                ),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    DateFormat.yMMMM().format(first.date),
+                                    style: style(18, 660),
+                                  ),
+                                  space,
+                                  // Gone for good after the first drag select.
+                                  if (!s.flag('learnedDragSelect'))
+                                    Expanded(
+                                      child: Text(
+                                        'Hold and drag to select',
+                                        textAlign: TextAlign.end,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: style(
+                                          12,
+                                          480,
+                                          context.ink.muted,
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             );
                           },
@@ -567,13 +570,20 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
           Expanded(
             child: albums
                 ? ListView.builder(
+                    padding: EdgeInsets.only(bottom: context.navClearance),
                     itemCount: folders.length,
                     itemBuilder: (context, i) {
                       final path = folders[i];
                       return ListTile(
                         leading: const Icon(LucideIcons.folder),
                         title: Text(path.name),
-                        trailing: const Icon(LucideIcons.chevronRight),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AlbumLock(s, path),
+                            const Icon(LucideIcons.chevronRight),
+                          ],
+                        ),
                         onTap: loading
                             ? null
                             : () async {
@@ -608,114 +618,178 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                           : 'Try another search or filter.',
                     ),
                   )
-                : GestureDetector(
-                    key: grid,
-                    onLongPressStart: (d) =>
-                        drag(d.globalPosition, start: true),
-                    onLongPressMoveUpdate: (d) => drag(d.globalPosition),
-                    onLongPressEnd: (_) => stop(),
-                    onLongPressCancel: stop,
-                    child: GridView.builder(
-                      padding: EdgeInsets.zero,
-                      controller: scroll,
-                      itemCount: items.length,
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: columns,
-                        crossAxisSpacing: 3,
-                        mainAxisSpacing: 3,
-                      ),
-                      itemBuilder: (context, i) {
-                        final m = items[i];
-                        final active = selected.contains(m.key);
-                        final state = s.states[m.key] == Decision.trash
-                            ? Decision.trash
-                            : s.favourites.contains(m.key)
-                            ? Decision.star
-                            : null;
-                        return Semantics(
-                          label: m.title,
-                          onLongPress: () => toggle(m),
-                          selected: active,
-                          button: true,
-                          child: GestureDetector(
-                            onTap: () =>
-                                picking ? toggle(m) : preview(context, m),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                MediaTile(
-                                  m,
-                                  radius: 9,
-                                  size: columns == 2 ? 560 : 320,
-                                ),
-                                if (active)
-                                  DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(9),
-                                      border: Border.all(
-                                        color: context.ink.lime,
-                                        width: 4,
-                                      ),
-                                    ),
-                                  ),
-                                if (!picking &&
-                                    (state == Decision.star ||
-                                        state == Decision.trash))
-                                  Positioned(
-                                    right: 4,
-                                    top: 4,
-                                    child: CircleAvatar(
-                                      radius: 12,
-                                      backgroundColor: context.ink.scrim,
-                                      child: Icon(
-                                        state == Decision.star
-                                            ? Icons.favorite
-                                            : LucideIcons.trash2,
-                                        size: 15,
-                                        color: state == Decision.star
-                                            ? context.ink.onMedia.gold
-                                            : context.ink.onMedia.coral,
-                                      ),
-                                    ),
-                                  ),
-                                if (picking)
-                                  Positioned(
-                                    right: 5,
-                                    top: 5,
-                                    child: CircleAvatar(
-                                      radius: 12,
-                                      backgroundColor: active
-                                          ? context.ink.lime
-                                          : context.ink.scrim,
-                                      child: Icon(
-                                        active
-                                            ? LucideIcons.check
-                                            : LucideIcons.circle,
-                                        size: 18,
-                                        color: active
-                                            ? context.ink.contrast
-                                            : context.ink.onMedia.text,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        );
+                : DateScrubber(
+                    controller: scroll,
+                    enabled: items.length >= 60,
+                    bottom: context.navClearance,
+                    label: (offset, width) {
+                      final row = (offset / ((width + 3) / columns)).floor();
+                      final m =
+                          items[(row * columns).clamp(0, items.length - 1)];
+                      return order == 'Largest'
+                          ? m.weight
+                          : DateFormat.yMMMM().format(m.date);
+                    },
+                    child: GestureDetector(
+                      key: grid,
+                      onLongPressStart: (d) =>
+                          drag(d.globalPosition, start: true),
+                      onLongPressMoveUpdate: (d) => drag(d.globalPosition),
+                      onLongPressEnd: (_) {
+                        final dragged = last != null && last != anchor;
+                        stop();
+                        if (dragged && !s.flag('learnedDragSelect')) {
+                          s.set('learnedDragSelect', true);
+                        }
                       },
+                      onLongPressCancel: stop,
+                      child: GridView.builder(
+                        padding: EdgeInsets.only(bottom: context.navClearance),
+                        controller: scroll,
+                        itemCount: items.length,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: columns,
+                          crossAxisSpacing: 3,
+                          mainAxisSpacing: 3,
+                        ),
+                        itemBuilder: (context, i) {
+                          final m = items[i];
+                          final active = selected.contains(m.key);
+                          final state = s.states[m.key] == Decision.trash
+                              ? Decision.trash
+                              : s.favourites.contains(m.key)
+                              ? Decision.star
+                              : null;
+                          return Semantics(
+                            label: m.title,
+                            onLongPress: () => toggle(m),
+                            selected: active,
+                            button: true,
+                            child: GestureDetector(
+                              onTap: () => picking
+                                  ? toggle(m)
+                                  : preview(
+                                      context,
+                                      m,
+                                      size: columns == 2 ? 560 : 320,
+                                    ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  MediaHero(
+                                    m,
+                                    child: MediaTile(
+                                      m,
+                                      radius: 9,
+                                      size: columns == 2 ? 560 : 320,
+                                    ),
+                                  ),
+                                  if (active)
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(
+                                          color: context.ink.lime,
+                                          width: 4,
+                                        ),
+                                      ),
+                                    ),
+                                  if (!picking &&
+                                      (state == Decision.star ||
+                                          state == Decision.trash))
+                                    Positioned(
+                                      right: 4,
+                                      top: 4,
+                                      child: CircleAvatar(
+                                        radius: 12,
+                                        backgroundColor: context.ink.scrim,
+                                        child: Icon(
+                                          state == Decision.star
+                                              ? Icons.favorite
+                                              : LucideIcons.trash2,
+                                          size: 15,
+                                          color: state == Decision.star
+                                              ? context.ink.onMedia.gold
+                                              : context.ink.onMedia.coral,
+                                        ),
+                                      ),
+                                    ),
+                                  if (!picking && s.isProtected(m))
+                                    const Positioned(
+                                      left: 4,
+                                      top: 4,
+                                      child: LockBadge(),
+                                    ),
+                                  if (picking)
+                                    Positioned(
+                                      right: 5,
+                                      top: 5,
+                                      child: CircleAvatar(
+                                        radius: 12,
+                                        backgroundColor: active
+                                            ? context.ink.lime
+                                            : context.ink.scrim,
+                                        child: Icon(
+                                          active
+                                              ? LucideIcons.check
+                                              : LucideIcons.circle,
+                                          size: 18,
+                                          color: active
+                                              ? context.ink.contrast
+                                              : context.ink.onMedia.text,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
           ),
-          if (!picking && !albums)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                '${items.length} items  ·  Hold and drag to select',
-                style: style(12, 500, context.ink.muted),
-              ),
-            ),
         ],
       ),
+    );
+  }
+}
+
+class AlbumLock extends StatefulWidget {
+  const AlbumLock(this.s, this.album, {super.key});
+  final Sift s;
+  final AssetPathEntity album;
+  @override
+  State<AlbumLock> createState() => _AlbumLockState();
+}
+
+class _AlbumLockState extends State<AlbumLock> {
+  bool busy = false;
+  @override
+  Widget build(BuildContext context) {
+    final locked = widget.s.protectedAlbums.contains(widget.album.id);
+    return IconButton(
+      tooltip: locked ? 'Stop protecting album' : 'Protect album',
+      isSelected: locked,
+      icon: Icon(
+        locked ? LucideIcons.lock : LucideIcons.lockOpen,
+        size: 19,
+        color: locked
+            ? context.ink.lime
+            : context.ink.muted.withValues(alpha: .7),
+      ),
+      onPressed: busy
+          ? null
+          : () async {
+              setState(() => busy = true);
+              try {
+                await widget.s.protect(widget.album, !locked);
+              } catch (_) {
+                if (context.mounted) say(context, 'This album is unavailable.');
+              } finally {
+                if (mounted) setState(() => busy = false);
+              }
+            },
     );
   }
 }

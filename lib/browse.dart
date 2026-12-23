@@ -8,6 +8,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
+import 'history.dart';
 import 'session.dart';
 import 'smart.dart';
 import 'discovery.dart' show largeFeed;
@@ -37,7 +38,7 @@ class HomePage extends ConsumerWidget {
           child: ListView(
             key: const PageStorageKey('home'),
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.only(bottom: 22),
+            padding: EdgeInsets.only(bottom: context.navClearance),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 14, 16, 12),
@@ -94,11 +95,13 @@ class HomePage extends ConsumerWidget {
                               children: [
                                 FittedBox(
                                   fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    s.loading && s.media.isEmpty
+                                  child: Roll(
+                                    s.totalBytes,
+                                    (n) => s.loading && s.media.isEmpty
                                         ? '…'
-                                        : '${bytes(s.totalBytes)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
+                                        : '${bytes(n)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
                                     style: style(39, 740, colors.text),
+                                    duration: Motion.storage,
                                   ),
                                 ),
                                 Text(
@@ -239,6 +242,7 @@ class HomePage extends ConsumerWidget {
                     ),
                   ),
                 ),
+              OnThisDayCard(s, top: 14),
               Heading(
                 'Quick clean',
                 action: 'All modes',
@@ -355,6 +359,51 @@ class _PendingButton extends StatelessWidget {
   );
 }
 
+// Appears only while there are photos from this date left to review.
+class OnThisDayCard extends StatelessWidget {
+  const OnThisDayCard(this.s, {super.key, this.top = 0});
+  final Sift s;
+  final double top;
+  @override
+  Widget build(BuildContext context) {
+    final items = s.onThisDay;
+    if (items.isEmpty) return const SizedBox.shrink();
+    final years = items.map((m) => m.date.year);
+    final first = years.reduce(math.min), last = years.reduce(math.max);
+    final date = DateFormat.MMMd().format(DateTime.now());
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, top, 20, 0),
+      child: Panel(
+        padding: const EdgeInsets.all(12),
+        onTap: () => begin(context, s, 'On this day · $date', items),
+        child: Row(
+          children: [
+            SizedBox.square(
+              dimension: 46,
+              child: MediaTile(items.first, radius: 11, duration: false),
+            ),
+            space,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('On this day', style: style(16, 630, context.ink.text)),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${items.length} ${items.length == 1 ? "memory" : "memories"} · ${first == last ? first : "$first–$last"}',
+                    style: style(13, 480, context.ink.muted),
+                  ),
+                ],
+              ),
+            ),
+            Icon(LucideIcons.chevronRight, size: 18, color: context.ink.muted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ModeTile extends StatelessWidget {
   const _ModeTile(this.s, this.mode, {this.compact = false});
   final Sift s;
@@ -386,7 +435,9 @@ class _ModeTile extends StatelessWidget {
     final count = _ModeCount(s, mode, compact);
     return Panel(
       radius: 20,
-      padding: EdgeInsets.all(compact ? 11 : 15),
+      padding: compact
+          ? const EdgeInsets.symmetric(vertical: 18, horizontal: 12)
+          : const EdgeInsets.all(15),
       onTap: () => mode == null
           ? begin(context, s, 'Random', s.media.toList()..shuffle())
           : context.push('/smart', extra: mode),
@@ -395,7 +446,7 @@ class _ModeTile extends StatelessWidget {
         children: compact
             ? [
                 icon,
-                const SizedBox(height: 10),
+                const SizedBox(height: 18),
                 label,
                 const SizedBox(height: 4),
                 count,
@@ -415,10 +466,56 @@ class _ModeTile extends StatelessWidget {
                 ),
                 gap,
                 label,
+                const SizedBox(height: 3),
+                _ModeSavings(s, mode!),
               ],
       ),
     );
   }
+}
+
+typedef _Matches = ({int count, int size, bool partial});
+_Matches _matches(Sift s, SmartMode mode) {
+  final scan = s.discovery;
+  final paired = mode == SmartMode.duplicates || mode == SmartMode.similar;
+  int count = 0, size = 0;
+  for (final group in scan.groups[mode]!.values) {
+    if (group.length < 2 && paired) continue;
+    final items = visibleMatches(s, group).toList();
+    if (items.length < 2 && paired) continue;
+    count += items.length;
+    size += items.fold(0, (n, m) => n + m.size);
+    // One of each set stays, so leave the largest out of the estimate.
+    if (paired) size -= items.map((m) => m.size).reduce(math.max);
+  }
+  return (
+    count: count,
+    size: size,
+    partial: scan.busy(mode) || scan.error != null || scan.failed(mode) > 0,
+  );
+}
+
+class _ModeSavings extends StatelessWidget {
+  const _ModeSavings(this.s, this.mode);
+  final Sift s;
+  final SmartMode mode;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: s.discovery,
+    builder: (context, _) {
+      final found = _matches(s, mode);
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Roll(
+          found.size,
+          (n) => found.count == 0
+              ? (s.discovery.busy(mode) ? 'Checking…' : 'No matches')
+              : 'Up to ${bytes(n)}',
+          style: style(13, 480, context.ink.muted),
+        ),
+      );
+    },
+  );
 }
 
 class _ModeCount extends StatelessWidget {
@@ -431,22 +528,13 @@ class _ModeCount extends StatelessWidget {
     Widget badge(String value) => compact
         ? Text(value, style: style(13, 500, context.ink.muted))
         : Pill(value, lime: true);
-    if (mode == null) return badge('${s.media.length}');
+    if (mode == null) return badge('${s.media.length - s.shielded}');
 
     final scan = s.discovery;
     return ListenableBuilder(
       listenable: scan,
       builder: (context, _) {
-        int n = 0;
-        final paired =
-            mode == SmartMode.duplicates || mode == SmartMode.similar;
-        for (final group in scan.groups[mode]!.values) {
-          if (group.length < 2 && paired) continue;
-          final available = visibleMatches(s, group).length;
-          if (available >= 2 || !paired) n += available;
-        }
-        final partial =
-            scan.busy(mode!) || scan.error != null || scan.failed(mode!) > 0;
+        final (count: n, size: _, :partial) = _matches(s, mode!);
         return badge(partial ? (n == 0 ? 'Scan' : '$n+') : '$n');
       },
     );
@@ -472,21 +560,20 @@ class _SizePicker extends StatelessWidget {
       child: Stack(
         children: [
           Positioned.fill(
-            child: AnimatedAlign(
-              duration: context.motion,
+            // Width follows too, for when the 10/20-item preset is dropped.
+            child: AnimatedFractionallySizedBox(
+              duration: context.time(Motion.progress),
               curve: Curves.easeOutCubic,
               alignment: AlignmentDirectional(
                 -1 + 2 * index / (options.length - 1),
                 0,
               ),
-              child: FractionallySizedBox(
-                widthFactor: 1 / options.length,
-                heightFactor: 1,
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    shape: const StadiumBorder(),
-                    color: c.lime,
-                  ),
+              widthFactor: 1 / options.length,
+              heightFactor: 1,
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  shape: const StadiumBorder(),
+                  color: c.lime,
                 ),
               ),
             ),
@@ -506,13 +593,15 @@ class _SizePicker extends StatelessWidget {
                         child: Center(
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text(
-                              n == 0 ? 'All' : '$n',
+                            child: AnimatedDefaultTextStyle(
+                              duration: context.time(Motion.progress),
+                              curve: Curves.easeOutCubic,
                               style: style(
                                 15,
                                 600,
                                 n == s.limit ? c.contrast : c.muted,
                               ),
+                              child: Text(n == 0 ? 'All' : '$n'),
                             ),
                           ),
                         ),
@@ -542,7 +631,7 @@ class CleanPage extends ConsumerWidget {
       bottom: false,
       child: ListView(
         key: const PageStorageKey('clean'),
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: EdgeInsets.only(bottom: context.navClearance),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
@@ -562,6 +651,7 @@ class CleanPage extends ConsumerWidget {
           ),
 
           _SizePicker(s),
+          OnThisDayCard(s, top: 16),
           const Heading('Smart clean'),
           Padding(
             padding: gutter,
@@ -784,8 +874,11 @@ class StatsPage extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      bytes(s.recovered),
+                    Roll(
+                      s.recovered,
+                      bytes,
+                      intro: true,
+                      duration: Motion.storage,
                       style: style(44, 740, context.ink.lime),
                     ),
                     Text(
@@ -798,7 +891,19 @@ class StatsPage extends ConsumerWidget {
                       style: style(13, 460, context.ink.muted),
                     ),
                     const SizedBox(height: 12),
-                    Pill('${s.marked.weight} pending', danger: true),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        Pill('${s.marked.weight} pending', danger: true),
+                        if (s.milestone > 0)
+                          Pill(
+                            '${milestoneLabel(s.milestone)} milestone',
+                            lime: true,
+                            icon: LucideIcons.award,
+                          ),
+                      ],
+                    ),
                     gap,
                     Meter(s.media.isEmpty ? 0 : s.reviewed / s.media.length),
                     const SizedBox(height: 8),
@@ -829,14 +934,19 @@ class StatsPage extends ConsumerWidget {
                               child: Text('${e.value}', style: style(12, 600)),
                             ),
                             const SizedBox(height: 6),
-                            Container(
-                              height: 3 + 92 * e.value / peak,
-                              width: 24,
-                              decoration: BoxDecoration(
-                                color: e.value == 0
-                                    ? context.ink.line
-                                    : context.ink.lime,
-                                borderRadius: BorderRadius.circular(5),
+                            TweenAnimationBuilder<double>(
+                              tween: Tween(begin: 0, end: e.value / peak),
+                              duration: context.time(Motion.progress),
+                              curve: Curves.easeOutCubic,
+                              builder: (context, v, _) => Container(
+                                height: 3 + 92 * v,
+                                width: 24,
+                                decoration: BoxDecoration(
+                                  color: e.value == 0
+                                      ? context.ink.line
+                                      : context.ink.lime,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
                               ),
                             ),
                             const SizedBox(height: 6),
@@ -867,7 +977,17 @@ class StatsPage extends ConsumerWidget {
                       subtitle: Text(
                         '${DateFormat.yMMMd().format(DateTime.fromMillisecondsSinceEpoch(r.started))}  ·  ${r.count} reviewed',
                       ),
-                      trailing: Text(clock(r.elapsed)),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(clock(r.elapsed)),
+                          const SizedBox(width: 6),
+                          const Icon(LucideIcons.chevronRight, size: 18),
+                        ],
+                      ),
+                      onTap: r.count == 0
+                          ? null
+                          : () => showSession(context, r),
                     ),
                 ]),
               ),

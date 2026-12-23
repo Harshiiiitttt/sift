@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -95,10 +97,87 @@ class MediaTile extends StatelessWidget {
   );
 }
 
-void preview(BuildContext context, Media item) => Navigator.of(
-  context,
-  rootNavigator: true,
-).push(MaterialPageRoute(builder: (_) => Viewer(item), fullscreenDialog: true));
+// Only the item being previewed takes part in a hero flight. Other thumbnails
+// of the same item, such as one in a tab behind this page, stay where they are.
+final _previewing = ValueNotifier<String?>(null);
+
+class MediaHero extends StatelessWidget {
+  const MediaHero(this.item, {super.key, this.flying, required this.child});
+  final Media item;
+  final Widget child;
+  // Shown in flight instead of [child], when that is costly to build twice.
+  final Widget? flying;
+  // Fly the thumbnail in both directions, because it is already decoded.
+  static Widget _shuttle(
+    BuildContext _,
+    Animation<double> _,
+    HeroFlightDirection direction,
+    BuildContext from,
+    BuildContext to,
+  ) => Material(
+    type: MaterialType.transparency,
+    child: _flight(
+      ((direction == HeroFlightDirection.push ? from : to).widget as Hero)
+          .child,
+    ),
+  );
+  static Widget _flight(Widget child) =>
+      child is _Flying ? child.flying : child;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: _previewing,
+    child: Hero(
+      tag: 'media-${item.key}',
+      flightShuttleBuilder: _shuttle,
+      child: flying == null ? child : _Flying(flying!, child),
+    ),
+    builder: (_, key, child) =>
+        HeroMode(enabled: key == item.key, child: child!),
+  );
+}
+
+class _Flying extends StatelessWidget {
+  const _Flying(this.flying, this.child);
+  final Widget flying, child;
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+// Pass the thumbnail [size] on screen so the viewer opens with a loaded image.
+void preview(BuildContext context, Media item, {int size = 320}) {
+  final still = context.still;
+  _previewing.value = still ? null : item.key;
+  final route = PageRouteBuilder<void>(
+    opaque: false,
+    fullscreenDialog: true,
+    transitionDuration: context.time(Motion.photoExpand),
+    reverseTransitionDuration: context.time(Motion.photoExpand),
+    pageBuilder: (_, _, _) => Viewer(item, size: size),
+    transitionsBuilder: (_, animation, _, child) => FadeTransition(
+      opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
+      child: child,
+    ),
+  );
+  Navigator.of(context, rootNavigator: true).push(route);
+  route.completed.then((_) {
+    if (_previewing.value == item.key) _previewing.value = null;
+  });
+}
+
+class LockBadge extends StatelessWidget {
+  const LockBadge({super.key});
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+    radius: 11,
+    backgroundColor: context.ink.scrim,
+    child: Icon(
+      LucideIcons.lock,
+      size: 12,
+      color: context.ink.onMedia.text,
+      semanticLabel: 'Protected',
+    ),
+  );
+}
 
 class FavouriteButton extends ConsumerWidget {
   const FavouriteButton(this.item, {super.key});
@@ -125,14 +204,106 @@ class FavouriteButton extends ConsumerWidget {
 }
 
 class Viewer extends StatefulWidget {
-  const Viewer(this.item, {super.key});
+  const Viewer(this.item, {super.key, this.size = 320});
   final Media item;
+  final int size;
   @override
   State<Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<Viewer> {
+class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   late final file = widget.item.file();
+  final zoom = PhotoViewScaleStateController();
+  // Distance dragged towards dismissal, in logical pixels.
+  late final pull = AnimationController.unbounded(vsync: this, value: 0);
+  final pointers = <int>{};
+  VelocityTracker? speed;
+  Offset origin = Offset.zero;
+  bool dragging = false;
+
+  @override
+  void dispose() {
+    pull.dispose();
+    zoom.dispose();
+    super.dispose();
+  }
+
+  // Raw pointers leave pinch, double tap and zoomed panning to PhotoView.
+  void press(PointerDownEvent e) {
+    pointers.add(e.pointer);
+    if (pointers.length > 1) {
+      speed = null;
+      settle();
+    } else if (zoom.scaleState == PhotoViewScaleState.initial) {
+      speed = VelocityTracker.withKind(e.kind)
+        ..addPosition(e.timeStamp, e.position);
+      origin = e.position;
+    }
+  }
+
+  void move(PointerMoveEvent e) {
+    if (speed == null) return;
+    speed!.addPosition(e.timeStamp, e.position);
+    final delta = e.position - origin;
+    if (!dragging) {
+      if (delta.distance < kTouchSlop) return;
+      if (delta.dy <= delta.dx.abs()) {
+        speed = null;
+        return;
+      }
+      dragging = true;
+      origin = e.position;
+      return;
+    }
+    pull.value = math.max(0, delta.dy);
+  }
+
+  void lift(PointerEvent e) {
+    pointers.remove(e.pointer);
+    final fling = speed?.getVelocity().pixelsPerSecond.dy ?? 0;
+    speed = null;
+    if (!dragging) return;
+    if (e is PointerUpEvent &&
+        fling > -100 &&
+        (pull.value > 120 || pull.value > 24 && fling > 700)) {
+      dragging = false;
+      Navigator.maybePop(context);
+    } else {
+      settle();
+    }
+  }
+
+  void settle() {
+    dragging = false;
+    if (pull.value == 0) return;
+    if (context.still) {
+      pull.value = 0;
+    } else {
+      pull.animateTo(0, duration: Motion.filter, curve: Curves.easeOutCubic);
+    }
+  }
+
+  // The hero matches the photo's shape so it lands exactly over the preview.
+  Widget still(Media m, {bool hero = false}) {
+    final w = m.asset.orientatedWidth, h = m.asset.orientatedHeight;
+    Widget image(int size) => Image(
+      image: Thumbnail(m, size),
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    );
+    final photo = Stack(
+      fit: StackFit.expand,
+      children: [image(widget.size), if (widget.size < 640) image(640)],
+    );
+    return Center(
+      child: AspectRatio(
+        aspectRatio: w > 0 && h > 0 ? w / h : 1,
+        child: hero ? MediaHero(m, child: photo) : photo,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = widget.item;
@@ -143,138 +314,353 @@ class _ViewerState extends State<Viewer> {
     );
     return Theme(
       data: InkSet.dark.theme(),
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        extendBodyBehindAppBar: true,
-        appBar: AppBar(
+      child: AnimatedBuilder(
+        animation: pull,
+        builder: (context, child) => ColoredBox(
+          color: Colors.black.withValues(
+            alpha: 1 - (pull.value / 420).clamp(0.0, .85),
+          ),
+          child: child,
+        ),
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          leading: Center(
-            child: IconButton(
-              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-              onPressed: () => Navigator.maybePop(context),
-              icon: CircleAvatar(
-                radius: 19,
-                backgroundColor: context.ink.scrim,
-                child: Icon(
-                  LucideIcons.chevronLeft,
-                  color: context.ink.onMedia.text,
+          extendBodyBehindAppBar: true,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            leading: Center(
+              child: IconButton(
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                onPressed: () => Navigator.maybePop(context),
+                icon: CircleAvatar(
+                  radius: 19,
+                  backgroundColor: context.ink.scrim,
+                  child: Icon(
+                    LucideIcons.chevronLeft,
+                    color: context.ink.onMedia.text,
+                  ),
+                ),
+              ),
+            ),
+            titleSpacing: 0,
+            title: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: const StadiumBorder(),
+                color: context.ink.scrim,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    DateFormat.yMMMd().format(m.date),
+                    style: style(15, 620, context.ink.onMedia.text),
+                  ),
+                ),
+              ),
+            ),
+            actions: [
+              FavouriteButton(m),
+              IconButton(
+                tooltip: 'File information',
+                icon: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: context.ink.scrim,
+                  child: Icon(
+                    LucideIcons.info,
+                    size: 20,
+                    color: context.ink.onMedia.text,
+                  ),
+                ),
+                onPressed: () => showModalBottomSheet(
+                  context: context,
+                  sheetAnimationStyle: context.transition,
+                  useSafeArea: true,
+                  builder: (c) => SafeArea(
+                    child: SingleChildScrollView(
+                      padding: gutter,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(m.title, style: style(22, 710)),
+                          const SizedBox(height: 6),
+                          Text(
+                            DateFormat.yMMMMd().add_jm().format(m.date),
+                            style: style(14, 480, c.ink.muted),
+                          ),
+                          gap,
+                          Wrap(
+                            spacing: 9,
+                            runSpacing: 8,
+                            children: [
+                              Pill('${m.asset.width} × ${m.asset.height}'),
+                              Pill(m.weight),
+                              if (m.video) Pill(clock(m.asset.duration)),
+                            ],
+                          ),
+                          gap,
+                          if (m.asset.relativePath != null) ...[
+                            const Divider(),
+                            gap,
+                            Row(
+                              children: [
+                                Icon(
+                                  LucideIcons.folder,
+                                  color: c.ink.muted,
+                                  size: 19,
+                                ),
+                                space,
+                                Expanded(
+                                  child: Text(
+                                    m.asset.relativePath!,
+                                    style: style(14, 500, c.ink.muted),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            gap,
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: press,
+            onPointerMove: move,
+            onPointerUp: lift,
+            onPointerCancel: lift,
+            child: AnimatedBuilder(
+              animation: pull,
+              builder: (context, child) => Transform.translate(
+                offset: Offset(0, pull.value),
+                child: Transform.scale(
+                  scale: 1 - (pull.value / 1600).clamp(0.0, .14),
+                  child: child,
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: FutureBuilder<File?>(
+                  future: file,
+                  builder: (context, snap) => AnimatedBuilder(
+                    animation: ModalRoute.of(context)!.animation!,
+                    builder: (context, _) {
+                      // Hand over to the full photo once the thumbnail lands,
+                      // and back to the thumbnail before it flies home.
+                      final loaded =
+                          snap.connectionState == ConnectionState.done &&
+                          ModalRoute.of(context)!.animation!.isCompleted;
+                      final f = snap.data;
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Opacity(
+                            opacity: loaded ? 0 : 1,
+                            child: still(m, hero: true),
+                          ),
+                          if (loaded)
+                            f == null
+                                ? unavailable
+                                : m.video
+                                ? Movie(f)
+                                : PhotoView(
+                                    imageProvider: FileImage(f),
+                                    scaleStateController: zoom,
+                                    backgroundDecoration: const BoxDecoration(),
+                                    minScale: PhotoViewComputedScale.contained,
+                                    maxScale:
+                                        PhotoViewComputedScale.covered * 4,
+                                    loadingBuilder: (_, _) => still(m),
+                                    errorBuilder: (_, e, s) => unavailable,
+                                  ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
           ),
-          titleSpacing: 0,
-          title: DecoratedBox(
+        ),
+      ),
+    );
+  }
+}
+
+// Plays the front card of a session silently. The thumbnail stays underneath
+// until frames arrive, and remains if the file cannot be played.
+class InlineVideoCard extends StatefulWidget {
+  const InlineVideoCard(
+    this.item, {
+    super.key,
+    required this.size,
+    required this.active,
+  });
+  final Media item;
+  final int size;
+  final bool active;
+  @override
+  State<InlineVideoCard> createState() => _InlineVideoCardState();
+}
+
+class _InlineVideoCardState extends State<InlineVideoCard> {
+  VideoPlayerController? player;
+  late final AppLifecycleListener life;
+  // Identifies the latest start, so an earlier one still loading gives up.
+  int run = 0;
+  bool loading = false, failed = false, showing = false, resumed = true;
+
+  @override
+  void initState() {
+    super.initState();
+    life = AppLifecycleListener(
+      onStateChange: (state) {
+        resumed = state == AppLifecycleState.resumed;
+        sync();
+      },
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(InlineVideoCard old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
+
+  // Reduce Motion leaves the still thumbnail in place.
+  void sync() {
+    final covered = ModalRoute.isCurrentOf(context) == false;
+    if (!widget.active || covered || context.still) {
+      stop();
+    } else if (player != null) {
+      if (resumed) {
+        player!.play();
+      } else {
+        player!.pause();
+      }
+    } else if (resumed && !loading && !failed) {
+      start();
+    }
+  }
+
+  void stop() {
+    run++;
+    loading = showing = false;
+    player?.dispose();
+    player = null;
+  }
+
+  Future<void> start() async {
+    final id = ++run;
+    loading = true;
+    VideoPlayerController? next;
+    try {
+      final file = await widget.item.file();
+      if (id != run) return;
+      if (file == null) throw StateError('Unavailable');
+      next = VideoPlayerController.file(
+        file,
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+      );
+      await next.setVolume(0);
+      await next.setLooping(true);
+      await next.initialize();
+      if (id != run) {
+        await next.dispose();
+        return;
+      }
+      loading = false;
+      final ready = player = next;
+      ready.addListener(() {
+        if (id == run && !showing && ready.value.position > Duration.zero) {
+          setState(() => showing = true);
+        }
+      });
+      setState(() {});
+      if (resumed) await ready.play();
+    } catch (_) {
+      if (player != next) unawaited(next?.dispose());
+      if (id == run) {
+        stop();
+        failed = true;
+        if (mounted) setState(() {});
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    life.dispose();
+    stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final video = player;
+    final white = context.ink.onMedia.text;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        MediaTile(widget.item, size: widget.size, duration: false),
+        if (video != null)
+          AnimatedOpacity(
+            opacity: showing ? 1 : 0,
+            duration: context.time(Motion.filter),
+            child: FittedBox(
+              fit: BoxFit.cover,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox.fromSize(
+                size: video.value.size,
+                child: VideoPlayer(video),
+              ),
+            ),
+          ),
+        Positioned(
+          right: 14,
+          bottom: 14,
+          child: DecoratedBox(
             decoration: ShapeDecoration(
               shape: const StadiumBorder(),
               color: context.ink.scrim,
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  DateFormat.yMMMd().format(m.date),
-                  style: style(15, 620, context.ink.onMedia.text),
-                ),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.play_arrow_rounded, size: 16, color: white),
+                  const SizedBox(width: 3),
+                  Text(
+                    clock(widget.item.asset.duration),
+                    style: style(12, 620, white),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    LucideIcons.volumeX,
+                    size: 14,
+                    color: white,
+                    semanticLabel: 'Muted',
+                  ),
+                ],
               ),
             ),
           ),
-          actions: [
-            FavouriteButton(m),
-            IconButton(
-              tooltip: 'File information',
-              icon: CircleAvatar(
-                radius: 18,
-                backgroundColor: context.ink.scrim,
-                child: Icon(
-                  LucideIcons.info,
-                  size: 20,
-                  color: context.ink.onMedia.text,
-                ),
-              ),
-              onPressed: () => showModalBottomSheet(
-                context: context,
-                sheetAnimationStyle: context.transition,
-                useSafeArea: true,
-                builder: (c) => SafeArea(
-                  child: SingleChildScrollView(
-                    padding: gutter,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(m.title, style: style(22, 710)),
-                        const SizedBox(height: 6),
-                        Text(
-                          DateFormat.yMMMMd().add_jm().format(m.date),
-                          style: style(14, 480, c.ink.muted),
-                        ),
-                        gap,
-                        Wrap(
-                          spacing: 9,
-                          runSpacing: 8,
-                          children: [
-                            Pill('${m.asset.width} × ${m.asset.height}'),
-                            Pill(m.weight),
-                            if (m.video) Pill(clock(m.asset.duration)),
-                          ],
-                        ),
-                        gap,
-                        if (m.asset.relativePath != null) ...[
-                          const Divider(),
-                          gap,
-                          Row(
-                            children: [
-                              Icon(
-                                LucideIcons.folder,
-                                color: c.ink.muted,
-                                size: 19,
-                              ),
-                              space,
-                              Expanded(
-                                child: Text(
-                                  m.asset.relativePath!,
-                                  style: style(14, 500, c.ink.muted),
-                                ),
-                              ),
-                            ],
-                          ),
-                          gap,
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
         ),
-        body: SafeArea(
-          top: false,
-          child: FutureBuilder<File?>(
-            future: file,
-            builder: (context, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                return Center(
-                  child: Image(
-                    image: Thumbnail(m, 640),
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, e, s) => const SizedBox.shrink(),
-                  ),
-                );
-              }
-              final f = snap.data;
-              if (f == null) return unavailable;
-              if (m.video) return Movie(f);
-              return PhotoView(
-                imageProvider: FileImage(f),
-                minScale: PhotoViewComputedScale.contained,
-                maxScale: PhotoViewComputedScale.covered * 4,
-                errorBuilder: (_, e, s) => unavailable,
-              );
-            },
-          ),
-        ),
-      ),
+      ],
     );
   }
 }

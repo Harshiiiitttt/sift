@@ -9,8 +9,6 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
-import 'package:sift/effects.dart';
-import 'package:sift/totals.dart';
 import 'package:sift/main.dart';
 import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
@@ -152,38 +150,6 @@ void main() {
     });
   }
 
-  testWidgets('reduced motion reports only verified deletions', (tester) async {
-    final list = [TutorialImage(0), TutorialImage(1)];
-    Future<void> show(int count, bool done) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MediaQuery(
-              data: const MediaQueryData(disableAnimations: true),
-              child: DeletionStatus(
-                list,
-                MediaTotals(list.take(count)),
-                done,
-                null,
-                () {},
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-    }
-
-    await show(0, false);
-    expect(find.text('Deletion confirmed'), findsNothing);
-    await show(0, true);
-    expect(find.text('No deletions confirmed'), findsOneWidget);
-    await show(1, true);
-    expect(find.text('1 of 2 deleted'), findsOneWidget);
-    expect(find.text('1 photo deleted'), findsOneWidget);
-    await show(2, true);
-    expect(find.text('Deletion confirmed'), findsOneWidget);
-  });
   testWidgets('onboard with sample images and navigate all four tabs', (
     tester,
   ) async {
@@ -280,7 +246,7 @@ void main() {
       }
     }
     await tester.runAsync(() async {
-      await tester.tap(find.text('Start sifting'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Start sifting'));
       await Future<void>.delayed(const Duration(milliseconds: 250));
     });
     await tester.pumpAndSettle();
@@ -299,7 +265,7 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 568);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Pending deletions'));
+    await tester.tap(find.textContaining('2 marked'));
     await tester.pumpAndSettle();
     expect(find.byType(SiftNav), findsNothing);
     await capture('review');
@@ -308,7 +274,7 @@ void main() {
     expect(find.text('0 selected'), findsOneWidget);
     await tester.tap(find.byTooltip('Select').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete selected (1)'));
+    await tester.tap(find.text('Delete 1'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();

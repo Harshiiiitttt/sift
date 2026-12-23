@@ -64,6 +64,9 @@ class MediaTile extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           Image(
+            // Keeps the picture up while a sharper size of it loads.
+            key: ValueKey(item.key),
+            gaplessPlayback: true,
             image: Thumbnail(item, size),
             fit: BoxFit.cover,
             excludeFromSemantics: true,
@@ -143,8 +146,23 @@ class _Flying extends StatelessWidget {
   Widget build(BuildContext context) => child;
 }
 
+// Where a video has got to, shared by its card and the fullscreen viewer so
+// each picks up from the other.
+class Playback {
+  Duration position = Duration.zero;
+  // The start again once the end has been reached.
+  Duration within(Duration length) =>
+      position < length ? position : Duration.zero;
+}
+
 // Pass the thumbnail [size] on screen so the viewer opens with a loaded image.
-void preview(BuildContext context, Media item, {int size = 320}) {
+// A video starts from [playback], and leaves its last position there.
+void preview(
+  BuildContext context,
+  Media item, {
+  int size = 320,
+  Playback? playback,
+}) {
   final still = context.still;
   _previewing.value = still ? null : item.key;
   final route = PageRouteBuilder<void>(
@@ -152,7 +170,7 @@ void preview(BuildContext context, Media item, {int size = 320}) {
     fullscreenDialog: true,
     transitionDuration: context.time(Motion.photoExpand),
     reverseTransitionDuration: context.time(Motion.photoExpand),
-    pageBuilder: (_, _, _) => Viewer(item, size: size),
+    pageBuilder: (_, _, _) => Viewer(item, size: size, playback: playback),
     transitionsBuilder: (_, animation, _, child) => FadeTransition(
       opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
       child: child,
@@ -204,20 +222,94 @@ class FavouriteButton extends ConsumerWidget {
 }
 
 class Viewer extends StatefulWidget {
-  const Viewer(this.item, {super.key, this.size = 320});
+  const Viewer(this.item, {super.key, this.size = 320, this.playback});
   final Media item;
   final int size;
+  final Playback? playback;
   @override
   State<Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
+class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
   late final file = widget.item.file();
   final zoom = PhotoViewScaleStateController();
   // Distance dragged towards dismissal, in logical pixels.
   late final pull = AnimationController.unbounded(vsync: this, value: 0);
   final pointers = <int>{};
   VelocityTracker? speed;
+
+  // Double tap brings the tapped spot closer without moving it.
+  final photo = PhotoViewController();
+  final frame = GlobalKey();
+  late final AnimationController closer;
+  @override
+  void initState() {
+    super.initState();
+    closer = AnimationController(vsync: this, duration: Motion.photoExpand)
+      ..addListener(approach);
+  }
+
+  double? fitted;
+  (double, Offset, double, Offset) path = (1, Offset.zero, 1, Offset.zero);
+  Duration? tapTime;
+  Offset tapAt = Offset.zero;
+  bool alone = false;
+
+  void approach() {
+    final (scale, at, toScale, to) = path;
+    final t = Curves.easeOutCubic.transform(closer.value);
+    // The photo view keeps the picture's edges outside the screen.
+    photo.updateMultiple(
+      scale: scale + (toScale - scale) * t,
+      position: Offset.lerp(at, to, t),
+    );
+    if (closer.isCompleted && toScale == fitted) {
+      zoom.setInvisibly(PhotoViewScaleState.initial);
+    }
+  }
+
+  void doubleTap(Offset point) {
+    final area = frame.currentContext?.findRenderObject() as RenderBox?;
+    final scale = photo.scale, fit = fitted;
+    if (area == null || scale == null || fit == null) return;
+    final close = scale > fit * 1.01;
+    final to = close ? fit : fit * 2.5;
+    final from = area.globalToLocal(point) - area.size.center(Offset.zero);
+    path = (
+      scale,
+      photo.position,
+      to,
+      close ? Offset.zero : from - (from - photo.position) * (to / scale),
+    );
+    if (context.still) {
+      closer.value = 1;
+      approach();
+    } else {
+      closer.forward(from: 0);
+    }
+  }
+
+  // Raw pointers again, because the photo view handles its own double tap.
+  void tapped(PointerEvent e) {
+    final last = tapTime;
+    final still =
+        e is PointerUpEvent &&
+        alone &&
+        !dragging &&
+        (e.position - touched).distance < kTouchSlop;
+    tapTime = null;
+    if (!still) return;
+    if (last != null &&
+        e.timeStamp - last < kDoubleTapTimeout &&
+        (e.position - tapAt).distance < kDoubleTapSlop) {
+      doubleTap(e.position);
+    } else {
+      tapTime = e.timeStamp;
+      tapAt = e.position;
+    }
+  }
+
+  Offset touched = Offset.zero;
   Offset origin = Offset.zero;
   bool dragging = false;
 
@@ -247,6 +339,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   void dispose() {
     route?.animation?.removeStatusListener(moved);
     pull.dispose();
+    closer.dispose();
+    photo.dispose();
     zoom.dispose();
     super.dispose();
   }
@@ -254,6 +348,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   // Raw pointers leave pinch, double tap and zoomed panning to PhotoView.
   void press(PointerDownEvent e) {
     pointers.add(e.pointer);
+    alone = pointers.length == 1;
+    touched = e.position;
+    closer.stop();
+    if (zoom.scaleState == PhotoViewScaleState.initial) fitted = photo.scale;
     if (pointers.length > 1) {
       speed = null;
       settle();
@@ -284,6 +382,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   void lift(PointerEvent e) {
     pointers.remove(e.pointer);
+    tapped(e);
     final fling = speed?.getVelocity().pixelsPerSecond.dy ?? 0;
     speed = null;
     if (!dragging) return;
@@ -497,10 +596,17 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                             f == null
                                 ? unavailable
                                 : m.video
-                                ? Movie(f)
+                                ? Movie(
+                                    f,
+                                    playback: widget.playback,
+                                    waiting: still(m),
+                                  )
                                 : PhotoView(
+                                    key: frame,
                                     imageProvider: FileImage(f),
+                                    controller: photo,
                                     scaleStateController: zoom,
+                                    scaleStateCycle: (state) => state,
                                     backgroundDecoration: const BoxDecoration(),
                                     minScale: PhotoViewComputedScale.contained,
                                     maxScale:
@@ -530,10 +636,12 @@ class InlineVideoCard extends StatefulWidget {
     super.key,
     required this.size,
     required this.active,
+    this.playback,
   });
   final Media item;
   final int size;
   final bool active;
+  final Playback? playback;
   @override
   State<InlineVideoCard> createState() => _InlineVideoCardState();
 }
@@ -544,6 +652,9 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
   // Identifies the latest start, so an earlier one still loading gives up.
   int run = 0;
   bool loading = false, failed = false, showing = false, resumed = true;
+  bool covered = false, seeking = false;
+  late final playback = widget.playback ?? Playback();
+  bool get playing => widget.active && resumed && !covered;
 
   @override
   void initState() {
@@ -568,25 +679,39 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
     sync();
   }
 
-  // Reduce Motion leaves the still thumbnail in place.
+  // Reduce Motion leaves the still thumbnail in place. Another page on top only
+  // pauses, so the video is ready where it stopped.
   void sync() {
-    final covered = ModalRoute.isCurrentOf(context) == false;
-    if (!widget.active || covered || context.still) {
+    covered = ModalRoute.isCurrentOf(context) == false;
+    if (!widget.active || context.still) {
       stop();
     } else if (player != null) {
-      if (resumed) {
-        player!.play();
+      if (playing) {
+        unawaited(resume(player!));
       } else {
         player!.pause();
       }
-    } else if (resumed && !loading && !failed) {
+    } else if (playing && !loading && !failed) {
       start();
     }
   }
 
+  // The viewer may have moved on while this card was covered.
+  Future<void> resume(VideoPlayerController video) async {
+    if (seeking) return;
+    final at = playback.within(video.value.duration);
+    if (at != video.value.position) {
+      seeking = true;
+      await video.seekTo(at);
+      if (video != player) return;
+      seeking = false;
+    }
+    if (playing) await video.play();
+  }
+
   void stop() {
     run++;
-    loading = showing = false;
+    loading = showing = seeking = false;
     player?.dispose();
     player = null;
   }
@@ -610,15 +735,24 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
         await next.dispose();
         return;
       }
+      final from = playback.within(next.value.duration);
+      if (from > Duration.zero) {
+        await next.seekTo(from);
+        if (id != run) {
+          await next.dispose();
+          return;
+        }
+      }
       loading = false;
       final ready = player = next;
       ready.addListener(() {
-        if (id == run && !showing && ready.value.position > Duration.zero) {
-          setState(() => showing = true);
-        }
+        if (id != run || seeking || !ready.value.isPlaying) return;
+        final at = ready.value.position;
+        playback.position = at;
+        if (!showing && at != from) setState(() => showing = true);
       });
       setState(() {});
-      if (resumed) await ready.play();
+      if (playing) await ready.play();
     } catch (_) {
       if (player != next) unawaited(next?.dispose());
       if (id == run) {
@@ -694,15 +828,27 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
 }
 
 class Movie extends StatefulWidget {
-  const Movie(this.file, {super.key});
+  const Movie(this.file, {super.key, this.playback, this.waiting});
   final File file;
+  final Playback? playback;
+  // Shown until the first frame is ready.
+  final Widget? waiting;
   @override
   State<Movie> createState() => _MovieState();
 }
 
 class _MovieState extends State<Movie> {
   late final player = VideoPlayerController.file(widget.file);
-  late final ready = player.initialize();
+  late final ready = open();
+  Future<void> open() async {
+    await player.initialize();
+    final from = widget.playback?.within(player.value.duration);
+    if (from != null && from > Duration.zero) await player.seekTo(from);
+    if (!mounted) return;
+    player.addListener(() => widget.playback?.position = player.value.position);
+    await player.play();
+  }
+
   @override
   void dispose() {
     player.dispose();
@@ -720,7 +866,8 @@ class _MovieState extends State<Movie> {
         );
       }
       if (snap.connectionState != ConnectionState.done) {
-        return const Center(child: CircularProgressIndicator());
+        return widget.waiting ??
+            const Center(child: CircularProgressIndicator());
       }
       return Column(
         children: [

@@ -70,12 +70,27 @@ class _AppState extends ConsumerState<App> {
       StatefulShellRoute.indexedStack(
         builder: (_, s, shell) => Scaffold(
           extendBody: true,
-          body: shell,
+          body: _TabArrival(index: shell.currentIndex, child: shell),
           // Its animation must not repaint the page behind it.
           bottomNavigationBar: RepaintBoundary(
-            child: SiftNav(
-              index: shell.currentIndex,
-              select: (index) => shell.goBranch(index),
+            child: ValueListenableBuilder(
+              valueListenable: selecting,
+              // Hidden in place, so the page keeps its bottom padding.
+              builder: (context, hidden, child) => IgnorePointer(
+                ignoring: hidden,
+                child: ExcludeSemantics(
+                  excluding: hidden,
+                  child: AnimatedOpacity(
+                    opacity: hidden ? 0 : 1,
+                    duration: context.time(Motion.filter),
+                    child: child,
+                  ),
+                ),
+              ),
+              child: SiftNav(
+                index: shell.currentIndex,
+                select: (index) => shell.goBranch(index),
+              ),
             ),
           ),
         ),
@@ -190,6 +205,57 @@ class _AppState extends ConsumerState<App> {
   }
 }
 
+// A new tab fades in from the side it lies on. The tabs themselves stay alive
+// underneath, so none of them is rebuilt.
+class _TabArrival extends StatefulWidget {
+  const _TabArrival({required this.index, required this.child});
+  final int index;
+  final Widget child;
+  @override
+  State<_TabArrival> createState() => _TabArrivalState();
+}
+
+class _TabArrivalState extends State<_TabArrival>
+    with SingleTickerProviderStateMixin {
+  late final motion = AnimationController(
+    vsync: this,
+    duration: Motion.filter,
+    value: 1,
+  );
+  late final arrival = CurvedAnimation(
+    parent: motion,
+    curve: Curves.easeOutCubic,
+  );
+  double from = 0;
+  @override
+  void didUpdateWidget(_TabArrival old) {
+    super.didUpdateWidget(old);
+    if (old.index == widget.index || context.still) return;
+    from = widget.index > old.index ? 16 : -16;
+    motion.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    arrival.dispose();
+    motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: arrival,
+    child: AnimatedBuilder(
+      animation: arrival,
+      child: widget.child,
+      builder: (_, child) => Transform.translate(
+        offset: Offset(from * (1 - arrival.value), 0),
+        child: child,
+      ),
+    ),
+  );
+}
+
 class Welcome extends ConsumerStatefulWidget {
   const Welcome({super.key});
   @override
@@ -201,6 +267,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
   int page = 0, trial = 0;
   bool asking = false;
   Timer? tutorialFinish;
+  final decided = <Decision>[];
   @override
   void initState() {
     super.initState();
@@ -221,8 +288,9 @@ class _WelcomeState extends ConsumerState<Welcome> {
     setState(() => page = 2);
   }
 
-  Future<void> advanceTutorial(Decision _) async {
+  Future<void> advanceTutorial(Decision decision) async {
     if (!mounted || page != 1 || trial >= samples.length) return;
+    decided.add(decision);
     setState(() => trial++);
     if (trial < samples.length) return;
 
@@ -235,9 +303,12 @@ class _WelcomeState extends ConsumerState<Welcome> {
     }
   }
 
-  Future<void> undoTutorial() async {
-    if (!mounted || page != 1 || trial == 0 || trial >= samples.length) return;
+  Future<Decision?> undoTutorial() async {
+    if (!mounted || page != 1 || trial == 0 || trial >= samples.length) {
+      return null;
+    }
     setState(() => trial--);
+    return decided.removeLast();
   }
 
   Future<void> enter(bool ask) async {
@@ -347,6 +418,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
                               ? undoTutorial
                               : null,
                           commit: advanceTutorial,
+                          last: trial == samples.length - 1,
                           haptics: s.flag('haptic', true),
                         ),
                 ),

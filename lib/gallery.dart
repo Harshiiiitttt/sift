@@ -23,6 +23,8 @@ String bytes(int size, [int digits = 1]) {
   return '${v.toStringAsFixed(unit == 0 || v >= 100 && digits == 1 ? 0 : digits)} ${units[unit]}';
 }
 
+String tally(int n, String unit) =>
+    '${NumberFormat.decimalPattern().format(n)} $unit${n == 1 ? "" : "s"}';
 String clock(int seconds) =>
     '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, "0")}';
 String dayKey(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
@@ -47,6 +49,9 @@ class Media {
   late final searchText =
       '$title ${asset.relativePath ?? ""} ${_searchDate.format(date)}'
           .toLowerCase();
+  // The folder holding the file, when the device reports one.
+  String? get album =>
+      asset.relativePath?.split('/').where((e) => e.isNotEmpty).lastOrNull;
   String get weight => size > 0 ? bytes(size) : 'Size unknown';
   late final bool screenshot =
       !video &&
@@ -116,6 +121,15 @@ class Gallery {
       },
     );
     return (permission: permission, media: items, albums: <AssetPathEntity>[]);
+  }
+
+  // What an album's card shows. The cover is null when it is empty.
+  Future<({AssetEntity? cover, int count})> face(AssetPathEntity path) async {
+    final count = await path.assetCountAsync;
+    final first = count == 0
+        ? const <AssetEntity>[]
+        : await path.getAssetListRange(start: 0, end: 1);
+    return (cover: first.firstOrNull, count: count);
   }
 
   Future<Set<String>> album(AssetPathEntity path) async {

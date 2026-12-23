@@ -1,13 +1,18 @@
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:intl/intl.dart';
 import 'package:photo_manager/photo_manager.dart' show AssetPathEntity;
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
+import 'navigation.dart';
 import 'scrubber.dart';
 import 'store.dart';
 import 'totals.dart';
@@ -29,11 +34,85 @@ enum Collection {
   final String label;
 }
 
-String tally(int n, String unit) =>
-    '${NumberFormat.decimalPattern().format(n)} $unit${n == 1 ? "" : "s"}';
+// Where the grid's cells fall for a whole number of columns. Two columns show
+// taller, wider-spaced photos.
+class _Cells {
+  _Cells(double width, this.columns) : gap = columns == 2 ? 4 : 3 {
+    step = (width + gap) / columns;
+    row = (step - gap) / ratio + gap;
+  }
+  final int columns;
+  final double gap;
+  late final double step, row;
+  double get ratio => columns == 2 ? .8 : 1;
+  int first(double offset) => (offset / row).floor() * columns;
+  Rect rect(int i) => Rect.fromLTWH(
+    i % columns * step,
+    i ~/ columns * row,
+    step - gap,
+    row - gap,
+  );
+}
+
+// The same for any amount of columns, so a pinch can stop part way. Between two
+// arrangements every photo is on a straight path from its place in one to its
+// place in the other.
+class _Zoomed extends SliverGridLayout {
+  _Zoomed(double width, double columns)
+    : wide = _Cells(width, columns.floor()),
+      tight = _Cells(width, columns.ceil()),
+      t = columns - columns.floor();
+  final _Cells wide, tight;
+  final double t;
+  Rect rect(int i) =>
+      t == 0 ? wide.rect(i) : Rect.lerp(wide.rect(i), tight.rect(i), t)!;
+
+  // Photos never move above an earlier one, so their places can be searched.
+  int _count(double offset, bool Function(Rect) before) {
+    int low = 0;
+    int high =
+        math.max(wide.first(offset), tight.first(offset)) + 2 * tight.columns;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      before(rect(mid)) ? low = mid + 1 : high = mid;
+    }
+    return low;
+  }
+
+  @override
+  int getMinChildIndexForScrollOffset(double offset) =>
+      _count(offset, (r) => r.bottom <= offset);
+  @override
+  int getMaxChildIndexForScrollOffset(double offset) =>
+      math.max(0, _count(offset, (r) => r.top < offset) - 1);
+  @override
+  SliverGridGeometry getGeometryForChildIndex(int index) {
+    final r = rect(index);
+    return SliverGridGeometry(
+      scrollOffset: r.top,
+      crossAxisOffset: r.left,
+      mainAxisExtent: r.height,
+      crossAxisExtent: r.width,
+    );
+  }
+
+  @override
+  double computeMaxScrollOffset(int childCount) =>
+      childCount == 0 ? 0 : rect(childCount - 1).bottom;
+}
+
+class _ZoomDelegate extends SliverGridDelegate {
+  const _ZoomDelegate(this.columns);
+  final double columns;
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) =>
+      _Zoomed(constraints.crossAxisExtent, columns);
+  @override
+  bool shouldRelayout(_ZoomDelegate old) => old.columns != columns;
+}
 
 class _LibraryPageState extends ConsumerState<LibraryPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   Collection tab = Collection.all;
   Set<String>? album;
   String title = '', search = '', filter = 'All media', order = 'Newest';
@@ -43,6 +122,115 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   void initState() {
     super.initState();
     edge = createTicker(autoScroll);
+    settling = AnimationController(vsync: this)..addListener(resettle);
+  }
+
+  // Columns while a pinch or its settling is under way, otherwise null.
+  double? zoom;
+  late final AnimationController settling;
+  double zoomFrom = 3, zoomTo = 3;
+  final touches = <int, Offset>{};
+  bool pinching = false;
+  double pinchStart = 1, pinchColumns = 3;
+  // The photo kept in place, and where on it and on the grid.
+  int heldItem = 0;
+  double heldShare = 0, heldAt = 0;
+  double get zoomNow => zoom ?? columnsNow.toDouble();
+
+  void hold(Offset point) {
+    final width = box!.size.width;
+    final cells = _Zoomed(width, zoomNow);
+    final y = scroll.offset + point.dy;
+    final from = cells.getMinChildIndexForScrollOffset(y);
+    heldItem = from;
+    // The nearest across, among the photos level with the point.
+    double best = double.infinity;
+    for (int i = from; i < from + 2 * cells.tight.columns; i++) {
+      if (i >= visible.length || cells.rect(i).top > y) break;
+      final away = (cells.rect(i).center.dx - point.dx).abs();
+      if (away < best) {
+        best = away;
+        heldItem = i;
+      }
+    }
+    heldItem = heldItem.clamp(0, visible.length - 1);
+    final at = cells.rect(heldItem);
+    heldShare = ((y - at.top) / at.height).clamp(0.0, 1.0);
+    heldAt = point.dy;
+  }
+
+  void zoomGrid(double columns) {
+    final b = box;
+    if (b == null || !scroll.hasClients || visible.isEmpty) return;
+    final cells = _Zoomed(b.size.width, columns);
+    final at = cells.rect(heldItem.clamp(0, visible.length - 1));
+    final end =
+        cells.computeMaxScrollOffset(visible.length) +
+        context.navClearance -
+        b.size.height;
+    // Applied by the layout this rebuild causes, in the same frame.
+    scroll.position.correctPixels(
+      (at.top + heldShare * at.height - heldAt).clamp(0.0, math.max(0.0, end)),
+    );
+    setState(() => zoom = columns);
+  }
+
+  void resettle() => zoomGrid(
+    zoomFrom +
+        (zoomTo - zoomFrom) * Curves.easeOutCubic.transform(settling.value),
+  );
+
+  Future<void> settleOn(Sift s, int columns) async {
+    zoomFrom = zoomNow;
+    zoomTo = columns.toDouble();
+    if (s.flag('haptic', true) && columns != columnsNow) {
+      HapticFeedback.selectionClick();
+    }
+    settling.duration = context.time(
+      Duration(milliseconds: 180 + 80 * (zoomTo - zoomFrom).abs().round()),
+    );
+    try {
+      await settling.forward(from: 0).orCancel;
+      if (columns != columnsNow) await s.set('grid', columns);
+    } on TickerCanceled {
+      return;
+    }
+    // A new pinch owns the grid by now.
+    if (mounted && !pinching && zoom == zoomTo) setState(() => zoom = null);
+  }
+
+  void touch(PointerDownEvent e) {
+    touches[e.pointer] = e.position;
+    if (touches.length != 2 || finger != null || box == null) return;
+    settling.stop();
+    final [a, b] = touches.values.toList();
+    pinching = true;
+    pinchStart = math.max(24, (a - b).distance);
+    pinchColumns = zoomNow;
+    hold(box!.globalToLocal((a + b) / 2));
+  }
+
+  void pinch(PointerMoveEvent e) {
+    if (!touches.containsKey(e.pointer)) return;
+    touches[e.pointer] = e.position;
+    if (!pinching || touches.length != 2) return;
+    final [a, b] = touches.values.toList();
+    heldAt = box!.globalToLocal((a + b) / 2).dy;
+    zoomGrid(
+      (pinchColumns * pinchStart / math.max(24, (a - b).distance)).clamp(
+        2.0,
+        5.0,
+      ),
+    );
+  }
+
+  void release(Sift s, PointerEvent e) {
+    final had = touches.length;
+    touches.remove(e.pointer);
+    if (!pinching) return;
+    if (had == 2) settleOn(s, zoomNow.round());
+    // Taps and scrolls from these fingers are still being decided.
+    if (touches.isEmpty) scheduleMicrotask(() => pinching = false);
   }
 
   Offset? finger;
@@ -59,7 +247,12 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     original.clear();
     edge.stop();
     tick = null;
-    if (mounted && selected.isEmpty && picking) setState(() => picking = false);
+    if (mounted && picking) {
+      // Also folds the header away, now that nothing is under the finger.
+      setState(() {
+        if (selected.isEmpty) picking = false;
+      });
+    }
   }
 
   RenderBox? get box => grid.currentContext?.findRenderObject() as RenderBox?;
@@ -101,14 +294,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
   void drag(Offset point, {bool start = false}) {
     final b = box;
+    if (pinching || zoom != null) return;
     if (b == null || !scroll.hasClients || visible.isEmpty) return;
     finger = point;
     final p = b.globalToLocal(point);
-    final step = (b.size.width + 3) / columnsNow;
-    final col = (p.dx / step).floor().clamp(0, columnsNow - 1);
-    final row = ((scroll.offset + p.dy.clamp(0.0, b.size.height - 1)) / step)
-        .floor();
-    final i = (row * columnsNow + col).clamp(0, visible.length - 1);
+    final cells = _Cells(b.size.width, columnsNow);
+    final col = (p.dx / cells.step).floor().clamp(0, columnsNow - 1);
+    final row = cells.first(scroll.offset + p.dy.clamp(0.0, b.size.height - 1));
+    final i = (row + col).clamp(0, visible.length - 1);
     if (start) {
       anchor = i;
       last = null;
@@ -137,12 +330,27 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
   int revision = -1;
   final selected = <String>{};
-  bool picking = false, loading = false;
+  bool loading = false;
+  bool _picking = false;
+  bool get picking => _picking;
+  // The tab bar makes way for this page's own actions.
+  set picking(bool value) {
+    _picking = value;
+    selecting.value = value;
+  }
+
   final input = TextEditingController();
   final scroll = ScrollController();
   final scrubbed = Stopwatch();
   @override
   void dispose() {
+    if (picking) {
+      // The tab bar cannot rebuild while this page is being removed.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => selecting.value = false,
+      );
+    }
+    settling.dispose();
     edge.dispose();
     input.dispose();
     scroll.dispose();
@@ -212,6 +420,124 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     return items;
   }
 
+  void clear() => setState(() {
+    picking = false;
+    totals = MediaTotals();
+    selected.clear();
+  });
+
+  // Album lists are replaced when the gallery changes, and their cards reload.
+  final faces = Map<AssetPathEntity, Future<_Face>>.identity();
+  Future<_Face> face(Sift s, AssetPathEntity path) => faces[path] ??= () async {
+    try {
+      final (:cover, :count) = await s.gallery.face(path);
+      return (
+        cover: cover == null
+            ? null
+            : s.byKey[version(cover)] ?? Media(cover, 0),
+        count: count,
+      );
+    } catch (_) {
+      return (cover: null, count: null);
+    }
+  }();
+
+  Future<void> openAlbum(Sift s, AssetPathEntity path) async {
+    setState(() => loading = true);
+    try {
+      final keys = await s.gallery.album(path);
+      if (mounted && tab == Collection.albums) {
+        setState(() {
+          album = keys;
+          title = path.name;
+          search = '';
+          input.clear();
+        });
+      }
+    } catch (_) {
+      if (mounted) say(context, 'This album is unavailable.');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> lock(Sift s, AssetPathEntity path) async {
+    final locked = s.protectedAlbums.contains(path.id);
+    if (s.flag('haptic', true)) HapticFeedback.selectionClick();
+    try {
+      await s.protect(path, !locked);
+      if (mounted) {
+        say(
+          context,
+          locked
+              ? '${path.name} is no longer protected.'
+              : '${path.name} is protected and stays out of cleanup.',
+        );
+      }
+    } catch (_) {
+      if (mounted) say(context, 'This album is unavailable.');
+    }
+  }
+
+  void manageLocks() => showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    useSafeArea: true,
+    sheetAnimationStyle: context.transition,
+    builder: (_) => Consumer(
+      builder: (context, ref, _) {
+        final s = ref.watch(siftProvider);
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              Padding(
+                padding: gutter,
+                child: Text('Protected albums', style: style(21, 650)),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: Text(
+                  'Photos in a protected album stay out of every cleanup.',
+                  style: style(14, 480, context.ink.muted),
+                ),
+              ),
+              for (final path in s.albums)
+                ListTile(title: Text(path.name), trailing: AlbumLock(s, path)),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+
+  Future<void> pickSort() async {
+    final result = await choose(context, 'Sort by', {
+      'Newest': tab == Collection.reviewed
+          ? 'Recently reviewed'
+          : 'Newest first',
+      'Oldest': 'Oldest first',
+      'Largest': 'Largest first',
+    }, current: order);
+    if (mounted && result != null) {
+      setState(() {
+        reset();
+        order = result;
+      });
+    }
+  }
+
+  void show(String value) => setState(() {
+    reset();
+    filter = value;
+  });
+  Future<void> pickFilter() async {
+    final result = await choose(context, 'Show', {
+      for (final f in ['All media', 'Photos', 'Videos', 'Screenshots']) f: f,
+    }, current: filter);
+    if (mounted && result != null) show(result);
+  }
+
   void toggle(Media m) => setState(() {
     select(m, !selected.contains(m.key));
     picking = selected.isNotEmpty;
@@ -231,11 +557,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       });
     }
     if (!mounted) return;
-    setState(() {
-      picking = false;
-      totals = MediaTotals();
-      selected.clear();
-    });
+    clear();
     say(context, switch (action) {
       Decision.star =>
         removeStars ? 'Removed from favourites.' : 'Saved to Sift favourites.',
@@ -274,486 +596,746 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     final folders = s.albums
         .where((p) => p.name.toLowerCase().contains(search))
         .toList();
-    return SafeArea(
-      bottom: false,
-      child: Column(
+    final filtering = !albums && filter != 'All media';
+    // The header stays while a finger is selecting, so photos do not move from
+    // under it. It folds away once the finger lifts.
+    final folded = picking && finger == null;
+    return PopScope(
+      canPop: !picking,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && picking) clear();
+      },
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              Visibility(
-                visible: !picking,
-                maintainState: true,
-                maintainAnimation: true,
-                maintainSize: true,
-                child: Column(
+          SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                Stack(
+                  alignment: Alignment.topCenter,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 14, 12),
-                      child: Row(
-                        children: [
-                          if (album != null)
-                            RoundButton(
-                              tooltip: 'Albums',
-                              icon: const Icon(LucideIcons.chevronLeft),
-                              onPressed: () => switchTab(Collection.albums),
+                    TweenAnimationBuilder<double>(
+                      tween: Tween(end: folded ? 0 : 1),
+                      duration: context.time(Motion.filter),
+                      curve: Curves.easeOutCubic,
+                      child: chrome(s, albums, filtering, folders, items),
+                      builder: (_, v, child) => v == 0
+                          ? const SizedBox.shrink()
+                          : ClipRect(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                heightFactor: v,
+                                child: Opacity(opacity: v, child: child),
+                              ),
                             ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  album == null ? 'Library' : title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: style(album == null ? 32 : 21, 730),
-                                ),
-                                Text(
-                                  tally(
-                                    albums ? folders.length : items.length,
-                                    albums ? 'album' : 'item',
-                                  ),
-                                  style: style(13, 500, context.ink.muted),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (!albums) ...[
-                            RoundButton(
-                              tooltip: 'Grid size',
-                              onPressed: () =>
-                                  s.set('grid', columns == 5 ? 2 : columns + 1),
-                              icon: const Icon(LucideIcons.layoutGrid),
-                            ),
-                            RoundButton(
-                              tooltip: 'Sort',
-                              onPressed: () async {
-                                final result =
-                                    await choose(context, 'Sort by', {
-                                      'Newest': tab == Collection.reviewed
-                                          ? 'Recently reviewed'
-                                          : 'Newest first',
-                                      'Oldest': 'Oldest first',
-                                      'Largest': 'Largest first',
-                                    }, current: order);
-                                if (mounted && result != null) {
-                                  setState(() {
-                                    reset();
-                                    order = result;
-                                  });
-                                }
-                              },
-                              icon: const Icon(LucideIcons.arrowUpDown),
-                            ),
-                          ],
-                        ],
-                      ),
                     ),
-                    Padding(
-                      padding: gutter,
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: input,
-                              onChanged: (value) => setState(() {
-                                reset();
-                                search = value.trim().toLowerCase();
-                              }),
-                              decoration: InputDecoration(
-                                filled: true,
-                                fillColor: context.ink.surface,
-                                enabledBorder: OutlineInputBorder(
-                                  borderSide: BorderSide(
-                                    color: context.ink.line,
-                                  ),
-                                  borderRadius: BorderRadius.circular(30),
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(30),
-                                ),
-                                prefixIcon: const Icon(
-                                  LucideIcons.search,
-                                  size: 19,
-                                ),
-                                hintText: albums
-                                    ? 'Search albums'
-                                    : 'Search photos & albums',
-                                hintStyle: style(14, 460, context.ink.muted),
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (!albums) ...[
-                            const SizedBox(width: 8),
-                            RoundButton(
-                              dot: filter != "All media",
-                              tooltip: 'Filter media',
-                              onPressed: () async {
-                                final result = await choose(context, 'Show', {
-                                  for (final f in [
-                                    'All media',
-                                    'Photos',
-                                    'Videos',
-                                    'Screenshots',
-                                  ])
-                                    f: f,
-                                }, current: filter);
-                                if (mounted && result != null) {
-                                  setState(() {
-                                    reset();
-                                    filter = result;
-                                  });
-                                }
-                              },
-                              icon: Icon(
-                                LucideIcons.slidersHorizontal,
-                                color: filter == 'All media'
-                                    ? null
-                                    : context.ink.lime,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.fromLTRB(20, 12, 12, 6),
-                      child: Row(
-                        children: [
-                          for (final c in Collection.values)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: FilterPill(
-                                c.label,
-                                selected: c == tab,
-                                onTap: () => switchTab(c),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (items.isNotEmpty)
-                      LayoutBuilder(
-                        builder: (context, box) => ListenableBuilder(
-                          listenable: scroll,
-                          builder: (context, _) {
-                            final step = (box.maxWidth + 3) / columns;
-                            final row =
-                                scroll.hasClients && scroll.position.hasPixels
-                                ? (scroll.offset / step).floor()
-                                : 0;
-                            final first =
-                                items[(row * columns).clamp(
-                                  0,
-                                  items.length - 1,
-                                )];
-                            return Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                20,
-                                12,
-                                20,
-                                10,
-                              ),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    DateFormat.yMMMM().format(first.date),
-                                    style: style(18, 660),
-                                  ),
-                                  space,
-                                  // Gone for good after the first drag select.
-                                  if (!s.flag('learnedDragSelect'))
-                                    Expanded(
-                                      child: Text(
-                                        'Hold and drag to select',
-                                        textAlign: TextAlign.end,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: style(
-                                          12,
-                                          480,
-                                          context.ink.muted,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
+                    if (picking) selectionBar(items),
                   ],
                 ),
-              ),
-              if (picking)
-                Padding(
-                  padding: gutter,
-                  child: Panel(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 14,
-                      horizontal: 8,
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          '${selected.length} selected',
-                          style: style(18, 660),
-                        ),
-                        Text(
-                          '${totals.types} · ${totals.weight}',
-                          style: style(14, 540, context.ink.muted),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          spacing: 4,
-                          children: [
-                            RoundButton(
-                              tooltip: 'Select all visible',
-                              icon: const Icon(LucideIcons.listChecks),
-                              onPressed: () => setState(() {
-                                for (final m in items) {
-                                  select(m, true);
-                                }
-                              }),
-                            ),
-                            RoundButton(
-                              tooltip: 'Keep',
-                              icon: Icon(
-                                LucideIcons.check,
-                                color: context.ink.lime,
-                              ),
-                              onPressed: () => act(s, Decision.keep),
-                            ),
-                            RoundButton(
-                              tooltip: removeStars
-                                  ? 'Unfavourite'
-                                  : 'Favourite',
-                              icon: Icon(
-                                removeStars
-                                    ? Icons.favorite
-                                    : LucideIcons.heart,
-                                color: context.ink.gold,
-                              ),
-                              onPressed: () => act(s, Decision.star),
-                            ),
-                            RoundButton(
-                              tooltip: 'Mark for deletion',
-                              icon: Icon(
-                                LucideIcons.trash2,
-                                color: context.ink.coral,
-                              ),
-                              onPressed: () => act(s, Decision.trash),
-                            ),
-                            RoundButton(
-                              tooltip: 'Cancel',
-                              icon: const Icon(LucideIcons.x),
-                              onPressed: () => setState(() {
-                                picking = false;
-                                totals = MediaTotals();
-                                selected.clear();
-                              }),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
+                if (items.isNotEmpty) month(s, items, columns),
+                if (s.loading || loading) const LinearProgressIndicator(),
+                Expanded(
+                  child: albums
+                      ? covers(s, folders)
+                      : items.isEmpty
+                      ? SingleChildScrollView(
+                          child: Message(
+                            'No matches',
+                            tab == Collection.stars
+                                ? 'Favourite items by swiping up in a session.'
+                                : 'Try another search or filter.',
+                          ),
+                        )
+                      : photos(s, items, columns),
                 ),
-            ],
+              ],
+            ),
           ),
-          if (s.loading || loading) const LinearProgressIndicator(),
-          Expanded(
-            child: albums
-                ? ListView.builder(
-                    padding: EdgeInsets.only(bottom: context.navClearance),
-                    itemCount: folders.length,
-                    itemBuilder: (context, i) {
-                      final path = folders[i];
-                      return ListTile(
-                        leading: const Icon(LucideIcons.folder),
-                        title: Text(path.name),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            AlbumLock(s, path),
-                            const Icon(LucideIcons.chevronRight),
-                          ],
-                        ),
-                        onTap: loading
-                            ? null
-                            : () async {
-                                setState(() => loading = true);
-                                try {
-                                  final keys = await s.gallery.album(path);
-                                  if (mounted && tab == Collection.albums) {
-                                    setState(() {
-                                      album = keys;
-                                      title = path.name;
-                                      search = '';
-                                      input.clear();
-                                    });
-                                  }
-                                } catch (_) {
-                                  if (context.mounted) {
-                                    say(context, 'This album is unavailable.');
-                                  }
-                                } finally {
-                                  if (mounted) setState(() => loading = false);
-                                }
-                              },
-                      );
-                    },
-                  )
-                : items.isEmpty
-                ? SingleChildScrollView(
-                    child: Message(
-                      'No matches',
-                      tab == Collection.stars
-                          ? 'Favourite items by swiping up in a session.'
-                          : 'Try another search or filter.',
-                    ),
-                  )
-                : DateScrubber(
-                    controller: scroll,
-                    moving: scrubbed,
-                    enabled: items.length >= 60,
-                    bottom: context.navClearance,
-                    label: (offset, width) {
-                      final row = (offset / ((width + 3) / columns)).floor();
-                      final m =
-                          items[(row * columns).clamp(0, items.length - 1)];
-                      return order == 'Largest'
-                          ? m.weight
-                          : DateFormat.yMMMM().format(m.date);
-                    },
-                    child: GestureDetector(
-                      key: grid,
-                      onLongPressStart: (d) =>
-                          drag(d.globalPosition, start: true),
-                      onLongPressMoveUpdate: (d) => drag(d.globalPosition),
-                      onLongPressEnd: (_) {
-                        final dragged = last != null && last != anchor;
-                        stop();
-                        if (dragged && !s.flag('learnedDragSelect')) {
-                          s.set('learnedDragSelect', true);
-                        }
-                      },
-                      onLongPressCancel: stop,
-                      child: GridView.builder(
-                        padding: EdgeInsets.only(bottom: context.navClearance),
-                        controller: scroll,
-                        physics: ScrubPhysics(scrubbed),
-                        itemCount: items.length,
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: columns,
-                          crossAxisSpacing: 3,
-                          mainAxisSpacing: 3,
-                        ),
-                        itemBuilder: (context, i) {
-                          final m = items[i];
-                          final active = selected.contains(m.key);
-                          final state = s.states[m.key] == Decision.trash
-                              ? Decision.trash
-                              : s.favourites.contains(m.key)
-                              ? Decision.star
-                              : null;
-                          return Semantics(
-                            label: m.title,
-                            onLongPress: () => toggle(m),
-                            selected: active,
-                            button: true,
-                            child: GestureDetector(
-                              onTap: () => picking
-                                  ? toggle(m)
-                                  : preview(
-                                      context,
-                                      m,
-                                      size: columns == 2 ? 560 : 320,
-                                    ),
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  MediaHero(
-                                    m,
-                                    child: MediaTile(
-                                      m,
-                                      radius: 9,
-                                      size: columns == 2 ? 560 : 320,
-                                    ),
-                                  ),
-                                  if (active)
-                                    DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(9),
-                                        border: Border.all(
-                                          color: context.ink.lime,
-                                          width: 4,
-                                        ),
-                                      ),
-                                    ),
-                                  if (!picking &&
-                                      (state == Decision.star ||
-                                          state == Decision.trash))
-                                    Positioned(
-                                      right: 4,
-                                      top: 4,
-                                      child: CircleAvatar(
-                                        radius: 12,
-                                        backgroundColor: context.ink.scrim,
-                                        child: Icon(
-                                          state == Decision.star
-                                              ? Icons.favorite
-                                              : LucideIcons.trash2,
-                                          size: 15,
-                                          color: state == Decision.star
-                                              ? context.ink.onMedia.gold
-                                              : context.ink.onMedia.coral,
-                                        ),
-                                      ),
-                                    ),
-                                  if (!picking && s.isProtected(m))
-                                    const Positioned(
-                                      left: 4,
-                                      top: 4,
-                                      child: LockBadge(),
-                                    ),
-                                  if (picking)
-                                    Positioned(
-                                      right: 5,
-                                      top: 5,
-                                      child: CircleAvatar(
-                                        radius: 12,
-                                        backgroundColor: active
-                                            ? context.ink.lime
-                                            : context.ink.scrim,
-                                        child: Icon(
-                                          active
-                                              ? LucideIcons.check
-                                              : LucideIcons.circle,
-                                          size: 18,
-                                          color: active
-                                              ? context.ink.contrast
-                                              : context.ink.onMedia.text,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              ignoring: !picking,
+              child: AnimatedSwitcher(
+                duration: context.time(Motion.filter),
+                child: picking
+                    ? _Actions(
+                        removeStars: removeStars,
+                        act: selected.isEmpty ? null : (d) => act(s, d),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget chrome(
+    Sift s,
+    bool albums,
+    bool filtering,
+    List<AssetPathEntity> folders,
+    List<Media> items,
+  ) {
+    final c = context.ink;
+    final columns = columnsNow;
+    final locked = folders.where((p) => s.protectedAlbums.contains(p.id));
+    final count = albums
+        ? '${tally(folders.length, 'album')}${locked.isEmpty ? "" : " · ${locked.length} protected"}'
+        : filtering
+        ? '${tally(items.length, filter.substring(0, filter.length - 1).toLowerCase())} · ${MediaTotals(items).weight}'
+        : tally(items.length, 'item');
+    return Column(
+      children: [
+        Visibility(
+          visible: !picking,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(album == null ? 20 : 8, 10, 12, 10),
+            child: Row(
+              children: [
+                if (album != null)
+                  RoundButton(
+                    quiet: true,
+                    tooltip: 'Albums',
+                    icon: const Icon(LucideIcons.chevronLeft),
+                    onPressed: () => switchTab(Collection.albums),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        album == null ? 'Library' : title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(
+                          album == null ? 30 : 22,
+                          650,
+                          c.text,
+                        ).copyWith(height: 1.2),
+                      ),
+                      Text(
+                        count,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(14, 500, c.muted).tabular,
+                      ),
+                    ],
+                  ),
+                ),
+                if (albums)
+                  RoundButton(
+                    quiet: true,
+                    tooltip: 'Protected albums',
+                    icon: const Icon(LucideIcons.shield),
+                    onPressed: folders.isEmpty ? null : manageLocks,
+                  )
+                else ...[
+                  RoundButton(
+                    quiet: true,
+                    tooltip: 'Grid size',
+                    icon: const Icon(LucideIcons.layoutGrid),
+                    onPressed: zoom != null
+                        ? () {}
+                        : () {
+                            final next = columns == 5 ? 2 : columns + 1;
+                            if (items.isEmpty) {
+                              s.set('grid', next);
+                              return;
+                            }
+                            hold(Offset.zero);
+                            settleOn(s, next);
+                          },
+                  ),
+                  RoundButton(
+                    quiet: true,
+                    tooltip: 'Sort',
+                    icon: const Icon(LucideIcons.arrowUpDown),
+                    onPressed: pickSort,
+                  ),
+                  RoundButton(
+                    quiet: true,
+                    dot: filtering,
+                    tooltip: 'Filter media',
+                    icon: const Icon(LucideIcons.slidersHorizontal),
+                    onPressed: pickFilter,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        // Out of reach while a drag is selecting photos below.
+        IgnorePointer(
+          ignoring: picking,
+          child: ExcludeSemantics(
+            excluding: picking,
+            child: Opacity(
+              opacity: picking ? .4 : 1,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: gutter,
+                    child: searchField(albums, filtering),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(20, 5, 12, 0),
+                    child: Row(
+                      children: [
+                        for (final value in Collection.values) ...[
+                          FilterPill(
+                            value.label,
+                            selected: value == tab,
+                            onTap: () => switchTab(value),
+                          ),
+                          const SizedBox(width: 8),
+                          if (value == tab && filtering) ...[
+                            _FilterChip(filter, () => show('All media')),
+                            const SizedBox(width: 8),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (albums) const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget searchField(bool albums, bool filtering) {
+    final c = context.ink;
+    OutlineInputBorder edge(Color color) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(30),
+      borderSide: BorderSide(color: color, width: 1.5),
+    );
+    return TextField(
+      controller: input,
+      onChanged: (value) => setState(() {
+        reset();
+        search = value.trim().toLowerCase();
+      }),
+      style: style(15, 500, c.text),
+      decoration: InputDecoration(
+        filled: true,
+        fillColor: c.well,
+        enabledBorder: edge(Colors.transparent),
+        focusedBorder: edge(c.lime),
+        prefixIcon: Icon(LucideIcons.search, size: 18, color: c.muted),
+        hintText: albums
+            ? 'Search albums'
+            : filtering
+            ? 'Search ${filter.toLowerCase()}'
+            : 'Search photos & albums',
+        hintStyle: style(15, 480, c.muted),
+        isDense: true,
+        constraints: const BoxConstraints(minHeight: 44),
+        contentPadding: const EdgeInsets.symmetric(vertical: 12),
+      ),
+    );
+  }
+
+  Widget selectionBar(List<Media> items) {
+    final c = context.ink;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 54),
+      padding: const EdgeInsets.only(left: 8, right: 12),
+      decoration: BoxDecoration(
+        color: c.bg,
+        border: Border(bottom: BorderSide(color: c.line)),
+      ),
+      child: Row(
+        children: [
+          RoundButton(
+            quiet: true,
+            tooltip: 'Cancel',
+            icon: const Icon(LucideIcons.x),
+            onPressed: clear,
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${selected.length} selected',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style(16, 650, c.text).tabular,
+                ),
+                Text(
+                  '${totals.types} · ${totals.weight}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style(13, 480, c.muted).tabular,
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: c.lime,
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              textStyle: style(14, 600),
+            ),
+            onPressed: () => setState(() {
+              for (final m in items) {
+                select(m, true);
+              }
+            }),
+            child: const Text('Select all'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget month(Sift s, List<Media> items, int columns) {
+    final c = context.ink;
+    return LayoutBuilder(
+      builder: (context, box) => ListenableBuilder(
+        listenable: scroll,
+        builder: (context, _) {
+          final at = scroll.hasClients && scroll.position.hasPixels
+              ? _Zoomed(
+                  box.maxWidth,
+                  zoomNow,
+                ).getMinChildIndexForScrollOffset(scroll.offset)
+              : 0;
+          // Gone for good after the first drag select, except while picking.
+          final hint = picking
+              ? 'Tap or drag more'
+              : !s.flag('learnedDragSelect')
+              ? 'Hold and drag to select'
+              : switch (order) {
+                  'Oldest' => 'Oldest first',
+                  'Largest' => 'Largest first',
+                  _ => '',
+                };
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+            child: Row(
+              children: [
+                Text(
+                  DateFormat.yMMMM().format(
+                    items[at.clamp(0, items.length - 1)].date,
+                  ),
+                  style: style(17, 600, c.text),
+                ),
+                space,
+                Expanded(
+                  child: Text(
+                    hint,
+                    textAlign: TextAlign.end,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style(13, 480, c.muted),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget covers(Sift s, List<AssetPathEntity> folders) {
+    if (folders.isEmpty) {
+      return loading
+          ? const SizedBox.shrink()
+          : SingleChildScrollView(
+              child: Message(
+                search.isEmpty ? 'No albums' : 'No matches',
+                search.isEmpty
+                    ? 'Albums on this device will appear here.'
+                    : 'Try another search.',
+              ),
+            );
+    }
+    final scaler = MediaQuery.textScalerOf(context);
+    final names = 8 + (scaler.scale(15) + scaler.scale(13)) * 1.3 + 2;
+    final locked = s.protectedAlbums;
+    return LayoutBuilder(
+      builder: (context, box) => GridView.builder(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, context.navClearance),
+        itemCount: folders.length,
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 14,
+          mainAxisExtent: (box.maxWidth - 50) / 2 + names,
+        ),
+        itemBuilder: (context, i) {
+          final path = folders[i];
+          return _AlbumCard(
+            path.name,
+            face(s, path),
+            key: ValueKey(path.id),
+            locked: locked.contains(path.id),
+            open: loading ? null : () => openAlbum(s, path),
+            lock: () => lock(s, path),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget photos(Sift s, List<Media> items, int columns) {
+    final c = context.ink;
+    final side = columns == 2 ? 560 : 320;
+    final radius = 7 + 4 * (3 - zoomNow).clamp(0.0, 1.0);
+    return DateScrubber(
+      controller: scroll,
+      moving: scrubbed,
+      enabled: items.length >= 60,
+      bottom: context.navClearance,
+      label: (offset, width) {
+        final at = _Zoomed(
+          width,
+          zoomNow,
+        ).getMinChildIndexForScrollOffset(offset);
+        final m = items[at.clamp(0, items.length - 1)];
+        return order == 'Largest' ? m.weight : DateFormat.yMMM().format(m.date);
+      },
+      child: Listener(
+        onPointerDown: touch,
+        onPointerMove: pinch,
+        onPointerUp: (e) => release(s, e),
+        onPointerCancel: (e) => release(s, e),
+        child: GestureDetector(
+          key: grid,
+          onLongPressStart: (d) => drag(d.globalPosition, start: true),
+          onLongPressMoveUpdate: (d) => drag(d.globalPosition),
+          onLongPressEnd: (_) {
+            final dragged = last != null && last != anchor;
+            stop();
+            if (dragged && !s.flag('learnedDragSelect')) {
+              s.set('learnedDragSelect', true);
+            }
+          },
+          onLongPressCancel: stop,
+          child: GridView.builder(
+            padding: EdgeInsets.only(bottom: context.navClearance),
+            controller: scroll,
+            physics: ScrubPhysics(scrubbed, held: () => pinching),
+            itemCount: items.length,
+            gridDelegate: _ZoomDelegate(zoomNow),
+            itemBuilder: (context, i) {
+              final m = items[i];
+              final active = selected.contains(m.key);
+              final trash = s.states[m.key] == Decision.trash;
+              return Semantics(
+                label: m.title,
+                onLongPress: () => toggle(m),
+                selected: active,
+                button: true,
+                child: GestureDetector(
+                  onTap: () => pinching
+                      ? null
+                      : picking
+                      ? toggle(m)
+                      : preview(context, m, size: side),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Shows around a selected photo as it shrinks.
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(radius),
+                          color: c.mat,
+                        ),
+                      ),
+                      AnimatedScale(
+                        scale: active ? .93 : 1,
+                        duration: context.time(Motion.filter),
+                        curve: Curves.easeOutCubic,
+                        child: MediaHero(
+                          m,
+                          child: MediaTile(m, radius: radius, size: side),
+                        ),
+                      ),
+                      if (!picking && (trash || s.favourites.contains(m.key)))
+                        Positioned(
+                          right: 5,
+                          top: 5,
+                          child: CircleAvatar(
+                            radius: 12,
+                            backgroundColor: c.scrim,
+                            child: Icon(
+                              trash ? LucideIcons.trash2 : Icons.favorite,
+                              size: 15,
+                              color: trash ? c.onMedia.coral : c.onMedia.gold,
+                            ),
+                          ),
+                        ),
+                      if (!picking && s.isProtected(m))
+                        const Positioned(left: 5, top: 5, child: LockBadge()),
+                      if (picking)
+                        Positioned(right: 5, top: 5, child: PickMark(active)),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _Face = ({Media? cover, int? count});
+
+// The media filter in use. Tapping it shows everything again.
+class _FilterChip extends StatelessWidget {
+  const _FilterChip(this.label, this.clear);
+  final String label;
+  final VoidCallback clear;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return Semantics(
+      button: true,
+      label: 'Clear $label filter',
+      excludeSemantics: true,
+      onTap: clear,
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: clear,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.only(left: 14, right: 10),
+            decoration: ShapeDecoration(
+              shape: StadiumBorder(side: BorderSide(color: c.line)),
+              color: c.surface,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(label, style: style(14, 600, c.text)),
+                const SizedBox(width: 5),
+                Icon(LucideIcons.x, size: 14, color: c.muted),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Takes the tab bar's place while photos are picked.
+class _Actions extends StatelessWidget {
+  const _Actions({required this.removeStars, required this.act});
+  final bool removeStars;
+  final ValueChanged<Decision>? act;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        6,
+        16,
+        MediaQuery.viewPaddingOf(context).bottom.clamp(12, double.infinity),
+      ),
+      child: Center(
+        heightFactor: 1,
+        child: NavCapsule(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Row(
+              children: [
+                for (final (action, name, label, icon, color) in [
+                  (Decision.keep, 'Keep', 'Keep', LucideIcons.check, c.lime),
+                  (
+                    Decision.star,
+                    removeStars ? 'Unfavourite' : 'Favourite',
+                    removeStars ? 'Unfav' : 'Fav',
+                    removeStars ? Icons.favorite : LucideIcons.heart,
+                    c.text,
+                  ),
+                  (
+                    Decision.trash,
+                    'Mark for deletion',
+                    'Mark',
+                    LucideIcons.trash2,
+                    c.dangerText,
+                  ),
+                ])
+                  Expanded(
+                    child: Tooltip(
+                      message: name,
+                      excludeFromSemantics: true,
+                      child: Semantics(
+                        button: true,
+                        enabled: act != null,
+                        label: name,
+                        excludeSemantics: true,
+                        onTap: act == null ? null : () => act!(action),
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: act == null ? null : () => act!(action),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(icon, size: 19, color: color),
+                                  const SizedBox(width: 8),
+                                  Text(label, style: style(15, 600, color)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AlbumCard extends StatelessWidget {
+  const _AlbumCard(
+    this.name,
+    this.face, {
+    super.key,
+    required this.locked,
+    required this.open,
+    required this.lock,
+  });
+  final String name;
+  final Future<_Face> face;
+  final bool locked;
+  final VoidCallback? open;
+  final VoidCallback lock;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return FutureBuilder<_Face>(
+      future: face,
+      builder: (context, snap) {
+        final cover = snap.data?.cover, count = snap.data?.count;
+        final items = count == null ? '' : tally(count, 'item');
+        return Semantics(
+          button: true,
+          label: [name, items, if (locked) 'protected'].join(', '),
+          onTap: open,
+          onLongPress: lock,
+          onLongPressHint: locked ? 'stop protecting' : 'protect',
+          excludeSemantics: true,
+          child: Press(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: open,
+              onLongPress: lock,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 1,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (cover != null)
+                          MediaTile(
+                            cover,
+                            size: 560,
+                            radius: 14,
+                            duration: false,
+                          )
+                        else
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: c.well,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: snap.hasData
+                                ? Icon(
+                                    LucideIcons.images,
+                                    size: 28,
+                                    color: c.muted,
+                                  )
+                                : null,
+                          ),
+                        if (locked)
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: DecoratedBox(
+                              decoration: ShapeDecoration(
+                                shape: const StadiumBorder(),
+                                color: c.scrim,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      LucideIcons.lock,
+                                      size: 12,
+                                      color: c.onMedia.text,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      'Locked',
+                                      style: style(11.5, 600, c.onMedia.text),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style(15, 600, c.text),
+                  ),
+                  Text(
+                    items,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style(13, 480, c.muted).tabular,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -1,0 +1,86 @@
+import 'package:flutter/material.dart';
+import 'package:path_drawing/path_drawing.dart';
+
+// Sift's own icons, weighted to sit well at the sizes the swipe screen uses.
+// Path data is in a 24 × 24 box and parsed once.
+enum Glyph {
+  undo('M4.6 11.4a7.5 7.5 0 1 1 2.15 5.85 M4.2 6.8v4.8h4.8', 2.15),
+  trash(
+    'M9.5 3.6c0-.88.72-1.6 1.6-1.6h1.8c.88 0 1.6.72 1.6 1.6v1.1h4.1c.66 0 1.2.54 1.2 1.2s-.54 1.2-1.2 1.2H5.4c-.66 0-1.2-.54-1.2-1.2s.54-1.2 1.2-1.2h4.1V3.6Z '
+    'M6.4 8.7h11.2l-.72 10.62A2.9 2.9 0 0 1 14 22H10a2.9 2.9 0 0 1-2.88-2.68L6.4 8.7Z '
+    'M10.75 12a.9.9 0 0 0-.9.9v4.6a.9.9 0 0 0 1.8 0v-4.6a.9.9 0 0 0-.9-.9Z '
+    'M14.15 12.9a.9.9 0 1 0-1.8 0v4.6a.9.9 0 0 0 1.8 0v-4.6Z',
+  ),
+  keep('M5.2 12.6L9.8 17.2L18.8 7.6', 2.9),
+  heart(
+    'M12 20.1c-.3 0-.6-.1-.85-.28C6.9 16.7 3.6 13.7 3.6 9.65A4.75 4.75 0 0 1 8.35 4.9c1.48 0 2.86.72 3.65 1.86.79-1.14 2.17-1.86 3.65-1.86a4.75 4.75 0 0 1 4.75 4.75c0 4.05-3.3 7.05-7.55 10.17-.25.18-.55.28-.85.28Z',
+    2.15,
+  ),
+  focus(
+    'M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9 M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9 M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15 M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15',
+    1.95,
+  ),
+  unfocus(
+    'M9 4v2.5A2.5 2.5 0 0 1 6.5 9H4 M20 9h-2.5A2.5 2.5 0 0 1 15 6.5V4 M15 20v-2.5a2.5 2.5 0 0 1 2.5-2.5H20 M4 15h2.5A2.5 2.5 0 0 1 9 17.5V20',
+    1.95,
+  ),
+  back('M14.5 18l-6-6 6-6', 2.2);
+
+  const Glyph(this.data, [this.stroke]);
+  final String data;
+  // Null for a solid shape.
+  final double? stroke;
+  static final _paths = <Glyph, Path>{};
+  Path get path =>
+      _paths[this] ??= parseSvgPathData(data)..fillType = PathFillType.evenOdd;
+}
+
+class SiftIcon extends StatelessWidget {
+  const SiftIcon(this.glyph, {super.key, this.size, this.color, this.fill = 0});
+  final Glyph glyph;
+  final double? size;
+  final Color? color;
+  // How much of an outline is filled in.
+  final double fill;
+  @override
+  Widget build(BuildContext context) {
+    final theme = IconTheme.of(context);
+    return CustomPaint(
+      size: Size.square(size ?? theme.size ?? 24),
+      painter: _GlyphPainter(glyph, color ?? theme.color!, fill),
+    );
+  }
+}
+
+class _GlyphPainter extends CustomPainter {
+  const _GlyphPainter(this.glyph, this.color, this.fill);
+  final Glyph glyph;
+  final Color color;
+  final double fill;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    final solid = glyph.stroke == null ? 1.0 : fill;
+    if (solid > 0) {
+      canvas.drawPath(
+        glyph.path,
+        Paint()..color = color.withValues(alpha: color.a * solid),
+      );
+    }
+    if (glyph.stroke case final width?) {
+      canvas.drawPath(
+        glyph.path,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GlyphPainter old) =>
+      old.glyph != glyph || old.color != color || old.fill != fill;
+}

@@ -2,6 +2,44 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'design.dart';
 
+// True while photos are being picked in the library, whose own actions then take
+// the bar's place.
+final selecting = ValueNotifier<bool>(false);
+
+double navHeight(BuildContext context) =>
+    math.max(56.0, 40 + MediaQuery.textScalerOf(context).scale(12)) + 12;
+
+// The floating capsule shared by the tabs and the library's actions.
+class NavCapsule extends StatelessWidget {
+  const NavCapsule({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.ink;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 440),
+      height: navHeight(context),
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(80),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: .15),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(80),
+        border: Border.all(color: colors.line),
+      ),
+      child: child,
+    );
+  }
+}
+
 class SiftNav extends StatefulWidget {
   const SiftNav({super.key, required this.index, required this.select});
   final int index;
@@ -47,30 +85,13 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final colors = context.ink;
-    final height = math.max(
-      56.0,
-      40 + MediaQuery.textScalerOf(context).scale(12),
-    );
+    final height = navHeight(context) - 12;
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
       child: Center(
         heightFactor: 1,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 440),
-          height: height + 12,
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(80),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: .15),
-                blurRadius: 24,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
+        child: NavCapsule(
           child: LayoutBuilder(
             builder: (context, box) {
               final slot = box.maxWidth / 4;
@@ -172,7 +193,7 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                         child: Transform.scale(
                                           scale: 1 + .16 * pop,
                                           child: CustomPaint(
-                                            size: const Size.square(21),
+                                            size: const Size.square(23),
                                             painter: _TabGlyph(
                                               i,
                                               color,
@@ -186,7 +207,7 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                         fit: BoxFit.scaleDown,
                                         child: Text(
                                           tabs[i],
-                                          style: style(11, 650, color),
+                                          style: style(11.5, 600, color),
                                         ),
                                       ),
                                     ],

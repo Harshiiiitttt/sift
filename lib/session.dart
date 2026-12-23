@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -13,7 +14,8 @@ import 'media.dart';
 import 'store.dart';
 import 'discovery.dart';
 import 'totals.dart';
-import 'effects.dart';
+import 'effects.dart' show DeletionStatus;
+import 'icons.dart';
 
 Future<void> begin(
   BuildContext context,
@@ -54,6 +56,9 @@ class _SessionPageState extends ConsumerState<SessionPage> {
   String? feedError;
   bool focus = false;
   final swipe = ValueNotifier<double>(0);
+  // Survives a card being rebuilt after its flight back from the viewer.
+  final playbacks = <String, Playback>{};
+  Playback playback(Media m) => playbacks[m.key] ??= Playback();
   bool get searching {
     final r = widget.round;
     if (!r.growing || feedError != null) return false;
@@ -139,11 +144,49 @@ class _SessionPageState extends ConsumerState<SessionPage> {
     final s = ref.watch(siftProvider);
     final r = widget.round;
     final next = s.upcoming(r).take(5).toList();
+    final waiting = s.loading || searching;
+    // The check behind the last card has a moment to itself. Then the deck
+    // fades out and the summary fades in, hardly overlapping.
+    return ColoredBox(
+      color: context.ink.bg,
+      child: AnimatedSwitcher(
+        duration: context.time(const Duration(milliseconds: 560)),
+        reverseDuration: context.time(const Duration(milliseconds: 380)),
+        switchInCurve: const Interval(.55, 1, curve: Curves.easeOutCubic),
+        switchOutCurve: const Interval(0, .5),
+        // A second quick tap must not land on a button that is not there yet.
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: AnimatedBuilder(
+            animation: animation,
+            child: child,
+            builder: (_, child) =>
+                IgnorePointer(ignoring: animation.value < 1, child: child),
+          ),
+        ),
+        child: KeyedSubtree(
+          key: ValueKey(
+            next.isNotEmpty
+                ? 'deck'
+                : waiting
+                ? 'waiting'
+                : 'done',
+          ),
+          child: Builder(builder: (context) => stage(context, s, r, next)),
+        ),
+      ),
+    );
+  }
+
+  Widget stage(BuildContext context, Sift s, Round r, List<Media> next) {
     final m = next.firstOrNull;
     if (m == null) {
       if (s.loading || searching) {
         return Scaffold(
-          appBar: AppBar(leading: backControl(context), title: Text(r.label)),
+          appBar: AppBar(
+            leading: backControl(context, quiet: true),
+            title: Text(r.label),
+          ),
           body: Column(
             children: [
               const LinearProgressIndicator(),
@@ -166,7 +209,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
       }
       if (!s.access || s.error != null) {
         return Scaffold(
-          appBar: AppBar(leading: backControl(context)),
+          appBar: AppBar(leading: backControl(context, quiet: true)),
           body: const Message(
             'Session paused',
             'Check gallery access to resume.',
@@ -176,8 +219,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
       return Completion(r, elapsed);
     }
     final pixels =
-        (MediaQuery.sizeOf(context).width *
-                .785 *
+        ((MediaQuery.sizeOf(context).width - 28) *
                 MediaQuery.devicePixelRatioOf(context))
             .ceil();
     final side = pixels <= 640
@@ -197,41 +239,49 @@ class _SessionPageState extends ConsumerState<SessionPage> {
     }
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
+        leadingWidth: 56,
         leading: Center(
           child: RoundButton(
+            quiet: true,
             tooltip: 'Save and exit',
-            icon: const Icon(LucideIcons.chevronLeft),
+            icon: const SiftIcon(Glyph.back),
             onPressed: () => context.pop(),
           ),
         ),
-        title: Pill('${r.count + 1}  /  ${r.keys.length}'),
-        actions: [
-          RoundButton(
-            tooltip: 'Focus mode',
-            icon: Icon(
-              focus ? LucideIcons.minimize2 : LucideIcons.maximize2,
-              color: focus ? context.ink.lime : null,
-            ),
-            onPressed: () => setState(() => focus = !focus),
-          ),
-          RoundButton(
-            count: s.marked.count,
-            tooltip: 'Review marked items',
-            icon: const Icon(LucideIcons.trash2),
-            onPressed: () => context.push('/pending'),
-          ),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(5),
-          child: Padding(
-            padding: gutter,
-            child: ValueListenableBuilder(
-              valueListenable: swipe,
-              builder: (_, drag, _) => Meter(
-                (r.count + drag) / r.keys.length,
-                thickness: 5,
-                live: true,
+        titleSpacing: 8,
+        // A long name gives way to the count.
+        title: Semantics(
+          label: '${r.label}, ${r.count + 1} of ${r.keys.length}',
+          excludeSemantics: true,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  r.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style(15, 600, context.ink.text),
+                ),
               ),
+              Text(
+                ' · ${r.count + 1} / ${r.keys.length}',
+                style: style(14, 500, context.ink.muted).tabular,
+              ),
+            ],
+          ),
+        ),
+        actions: [QueueButton(s.marked, () => context.push('/pending'))],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(2),
+          child: ValueListenableBuilder(
+            valueListenable: swipe,
+            builder: (_, drag, _) => Meter(
+              (r.count + drag) / r.keys.length,
+              thickness: 2,
+              live: true,
+              track: context.ink.track,
             ),
           ),
         ),
@@ -240,16 +290,6 @@ class _SessionPageState extends ConsumerState<SessionPage> {
         child: Column(
           children: [
             const SizedBox(height: 12),
-            Reveal(
-              visible: !focus,
-              child: Semantics(
-                liveRegion: true,
-                child: Pill(
-                  '${s.marked.count} marked · ${s.marked.weight} estimated savings',
-                  danger: true,
-                ),
-              ),
-            ),
             Expanded(
               child: Deck(
                 cards: [
@@ -259,13 +299,22 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                       key: ValueKey(item.key),
                       flying: item.video ? MediaTile(item, size: side) : null,
                       child: item.video
-                          ? InlineVideoCard(item, size: side, active: item == m)
+                          ? InlineVideoCard(
+                              item,
+                              key: ValueKey(item.key),
+                              size: side,
+                              active: item == m,
+                              playback: playback(item),
+                            )
                           : MediaTile(item, size: side),
                     ),
                 ],
-                caption: '${DateFormat.yMMMd().format(m.date)}  ·  ${m.weight}',
+                caption: DateFormat.yMMMd().format(m.date),
+                detail: ['', m.weight, ?m.album].join(' · '),
+                last: next.length == 1 && !r.growing && !s.loading,
+                toggleFocus: () => setState(() => focus = !focus),
                 open: () {
-                  preview(context, m, size: side);
+                  preview(context, m, size: side, playback: playback(m));
                   if (!s.flag('learnedZoom')) s.set('learnedZoom', true);
                 },
                 ratio: s.swipeRatio,
@@ -273,7 +322,15 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                 progress: swipe,
                 reverse: s.flag('reverse'),
                 haptics: s.flag('haptic', true),
-                undo: s.canUndo(r) ? () => s.undo(r) : null,
+                favourited: s.favourites.contains(m.key),
+                undo: s.canUndo(r)
+                    ? () async {
+                        if (!s.canUndo(r)) return null;
+                        final last = r.actions.last['decision'] as String;
+                        await s.undo(r);
+                        return Decision.values.byName(last);
+                      }
+                    : null,
                 commit: (d) => s.decide({m: d}, round: r, elapsed: elapsed),
               ),
             ),
@@ -295,6 +352,120 @@ class _SessionPageState extends ConsumerState<SessionPage> {
             ),
             const SizedBox(height: 8),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// What is waiting to be deleted, and how much space that would free. It gives a
+// small nudge when something is added.
+class QueueButton extends StatefulWidget {
+  const QueueButton(this.marked, this.onTap, {super.key, this.weight = true});
+  final MediaTotals marked;
+  final VoidCallback onTap;
+  // Whether to show the size beside the count.
+  final bool weight;
+  @override
+  State<QueueButton> createState() => _QueueButtonState();
+}
+
+class _QueueButtonState extends State<QueueButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController nudge;
+  @override
+  void initState() {
+    super.initState();
+    nudge = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    );
+  }
+
+  // The totals are updated in place, so remember the count.
+  late int count = widget.marked.count;
+  @override
+  void didUpdateWidget(QueueButton old) {
+    super.didUpdateWidget(old);
+    if (widget.marked.count > count && !context.still) nudge.forward(from: 0);
+    count = widget.marked.count;
+  }
+
+  @override
+  void dispose() {
+    nudge.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final marked = widget.marked;
+    const tooltip = 'Review marked items';
+    if (marked.count == 0) {
+      return RoundButton(
+        quiet: true,
+        tooltip: tooltip,
+        icon: const SiftIcon(Glyph.trash, size: 20),
+        onPressed: widget.onTap,
+      );
+    }
+    final size = !widget.weight || marked.size == 0
+        ? null
+        : '${bytes(marked.size, marked.size < 1000000000 ? 0 : 1)}${marked.unknown > 0 ? "+" : ""}';
+    return AnimatedBuilder(
+      animation: nudge,
+      builder: (_, child) => Transform.scale(
+        scale: 1 + .06 * math.sin(math.pi * nudge.value),
+        child: child,
+      ),
+      child: Semantics(
+        liveRegion: true,
+        child: Tooltip(
+          message: tooltip,
+          child: TextButton(
+            onPressed: widget.onTap,
+            style: TextButton.styleFrom(
+              // Drawn 32 high. The padded target around it is 48.
+              minimumSize: const Size(48, 32),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              backgroundColor: c.well,
+              foregroundColor: c.text,
+              shape: const StadiumBorder(),
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * .32,
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SiftIcon(Glyph.trash, size: 14, color: c.dangerText),
+                    const SizedBox(width: 6),
+                    Text.rich(
+                      TextSpan(
+                        text: '${marked.count}',
+                        children: [
+                          if (size != null)
+                            TextSpan(
+                              text: ' · $size',
+                              style: style(13, 500, c.muted),
+                            ),
+                        ],
+                      ),
+                      semanticsLabel:
+                          '${marked.count} marked, ${marked.weight} estimated savings',
+                      style: style(13, 650, c.text).tabular,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -329,117 +500,238 @@ class _CompletionState extends ConsumerState<Completion> {
           .whereType<Media>()
           .where((m) => s.states[m.key] == Decision.trash),
     );
-    Widget mark = Center(
-      child: Panel(
-        radius: 50,
-        padding: const EdgeInsets.all(12),
-        child: Icon(LucideIcons.circleCheck, size: 32, color: context.ink.lime),
-      ),
+    final c = context.ink;
+    final marked = r.marked, kept = r.count - marked;
+    final keptShare = r.count == 0 ? 0 : (kept / r.count * 100).round();
+    final markedShare = r.count == 0 ? 0 : 100 - keptShare;
+    final left = s.pending.length;
+    Widget mark = Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(shape: BoxShape.circle, color: c.leaf),
+      child: Icon(LucideIcons.check, size: 20, color: c.lime),
     );
     if (!context.still) {
       mark = mark
           .animate()
           .fadeIn(duration: 240.ms)
           .scale(
-            begin: const Offset(.76, .76),
-            curve: Curves.easeOutBack,
-            duration: 440.ms,
+            begin: const Offset(.8, .8),
+            curve: Curves.easeOutCubic,
+            duration: 320.ms,
           );
     }
+    Widget legend(Color color, String text) => Flexible(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleAvatar(radius: 3.5, backgroundColor: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style(13, 500, c.muted).tabular,
+            ),
+          ),
+        ],
+      ),
+    );
     Widget body(BoxConstraints box) {
-      final tight = box.maxHeight < 700;
-      final small = SizedBox(height: tight ? 4 : 10);
+      final tight = box.maxHeight < 720;
+      Widget room(double full) => SizedBox(height: tight ? full * .4 : full);
       return Padding(
-        padding: EdgeInsets.fromLTRB(24, tight ? 8 : 16, 24, tight ? 4 : 12),
+        padding: EdgeInsets.fromLTRB(20, tight ? 0 : 8, 20, tight ? 8 : 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Spacer(),
-            mark,
-            small,
-            Text(
-              'All sifted.',
-              style: style(tight ? 30 : 34, 730),
-              textAlign: TextAlign.center,
-            ),
-            Text(
-              r.label,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: style(15, 500, context.ink.muted),
-            ),
-            small,
-            Text(
-              queued.weight,
-              textAlign: TextAlign.center,
-              style: style(tight ? 28 : 32, 730, context.ink.lime),
-            ),
-            Text(
-              'Estimated savings · ${queued.types} pending',
-              textAlign: TextAlign.center,
-            ),
-            if (queued.size > 0) ...[
-              SizedBox(height: tight ? 5 : 12),
-              BeforeAfter(s.totalBytes, s.totalBytes - queued.size),
-            ],
-            const SizedBox(height: 8),
-            const Spacer(),
-            GroupCard([
-              for (final e in {
-                'Reviewed': '${r.count}',
-                'Kept': '${r.count - r.marked}',
-                'Favourited':
-                    '${r.actions.where((a) => a["decision"] == "star").length}',
-                'Marked during session': '${r.marked}',
-                'Session time': clock(widget.seconds),
-              }.entries)
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: tight ? 5 : 10,
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${r.label} · ${clock(widget.seconds)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: style(14, 500, c.muted).tabular,
+                    ),
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          e.key,
-                          style: style(15, 500, context.ink.muted),
-                        ),
+                  if (s.canUndo(r))
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.lime,
+                        minimumSize: const Size(44, 44),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: style(14, 550),
                       ),
-                      Text(e.value, style: style(16, 660)),
-                    ],
+                      icon: const Icon(LucideIcons.undo2, size: 16),
+                      label: const Text(
+                        'Undo',
+                        semanticsLabel: 'Undo last swipe',
+                      ),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setState(() => busy = true);
+                              await s.reopenAndUndo(r);
+                            },
+                    ),
+                ],
+              ),
+            ),
+            room(20),
+            Align(alignment: Alignment.centerLeft, child: mark),
+            room(16),
+            Semantics(
+              header: true,
+              child: Text('All sifted', style: style(tight ? 28 : 32, 650)),
+            ),
+            room(24),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Roll(
+                  queued.size,
+                  (n) => queued.size > 0
+                      ? '${bytes(n)}${queued.unknown > 0 ? "+" : ""}'
+                      : queued.weight,
+                  duration: Motion.storage,
+                  style: style(tight ? 46 : 54, 600, c.text).copyWith(
+                    letterSpacing: -.045 * (tight ? 46 : 54),
+                    height: 1.12,
                   ),
                 ),
-            ]),
-            const Spacer(),
-            small,
-            if (s.canUndo(r))
-              TextButton.icon(
-                icon: const Icon(LucideIcons.undo2),
-                label: const Text('Undo last swipe'),
-                onPressed: busy
-                    ? null
-                    : () async {
-                        setState(() => busy = true);
-                        await s.reopenAndUndo(r);
-                      },
               ),
-            if (s.pending.isNotEmpty) ...[
-              MainButton(
-                'Review deletions',
-                () => context.push('/pending'),
-                icon: LucideIcons.trash2,
-              ),
-              SizedBox(height: tight ? 6 : 10),
-            ],
-            OutlinedButton(
-              onPressed: () => context.go('/clean'),
-              child: const Text('Start another session'),
             ),
-            TextButton(
-              onPressed: () => context.go('/home'),
-              child: const Text('Return home'),
+            room(8),
+            Text(
+              queued.count > 0
+                  ? 'Estimated savings · ${queued.types} pending'
+                  : marked == 0
+                  ? 'Nothing marked in this session'
+                  : 'Nothing left pending from this session',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: style(14, 450, c.muted).tabular,
+            ),
+            room(24),
+            SplitBar(
+              (kept.toDouble(), marked.toDouble(), 0),
+              (c.lime, c.danger, c.line),
+              height: 6,
+              label: '$kept kept, $marked marked',
+            ),
+            const SizedBox(height: 8),
+            ExcludeSemantics(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  legend(c.lime, '$kept kept ($keptShare%)'),
+                  space,
+                  legend(c.danger, '$marked marked ($markedShare%)'),
+                ],
+              ),
+            ),
+            room(20),
+            Row(
+              children: [
+                for (final (i, e) in [
+                  (r.count, 'Reviewed'),
+                  (kept, 'Kept'),
+                  (marked, 'Marked'),
+                ].indexed) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: MergeSemantics(
+                      child: Well(
+                        radius: 14,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: tight ? 8 : 14,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                '${e.$1}',
+                                style: style(24, 600, c.text).tabular,
+                              ),
+                            ),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(e.$2, style: style(13, 500, c.muted)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            room(16),
+            const Divider(),
+            for (final (name, value) in [
+              (
+                'Gallery size',
+                queued.size == 0
+                    ? bytes(s.totalBytes, 2)
+                    : '${bytes(s.totalBytes, 2)} → ${bytes(math.max(0, s.totalBytes - queued.size), 2)}',
+              ),
+              (
+                'Favourited',
+                '${r.actions.where((a) => a["decision"] == "star").length}',
+              ),
+              ('Session time', clock(widget.seconds)),
+            ]) ...[
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: tight ? 34 : 45),
+                child: Row(
+                  children: [
+                    Text(name, style: style(15, 500, c.muted)),
+                    space,
+                    Expanded(
+                      child: Text(
+                        value,
+                        textAlign: TextAlign.end,
+                        style: style(15, 550, c.text).tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(),
+            ],
+            SizedBox(height: tight ? 8 : 16),
+            const Spacer(),
+            if (left > 0)
+              MainButton(
+                'Review $left ${left == 1 ? "deletion" : "deletions"}',
+                () => context.push('/pending'),
+                height: 52,
+              )
+            else
+              MainButton('New session', () => context.go('/clean'), height: 52),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (left > 0) ...[
+                  Expanded(
+                    child: WellButton(
+                      'New session',
+                      () => context.go('/clean'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(child: WellButton('Home', () => context.go('/home'))),
+              ],
             ),
           ],
         ),
@@ -484,6 +776,58 @@ class _PendingPageState extends ConsumerState<PendingPage> {
   bool done = false;
   // Leaving the grid. Excluded from the selection straight away.
   final restoring = <String>{};
+
+  // A deletion plays out on the grid before the summary replaces it. The grid
+  // keeps the items it started with, so rows do not close up part way.
+  List<Media> display = const [];
+  Set<String> deletingKeys = const {};
+  // Confirmed deletions, with each one's place in the staggered exit.
+  final dissolving = <String, int>{};
+  Future<void> exit = Future.value();
+  bool showSummary = false;
+  bool get deletingPhase => operation != null && !showSummary;
+  final scroll = ScrollController();
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  // Counts from the first row on screen and stops at eight, so a large batch
+  // leaves as briskly as a small one.
+  void dissolve(List<Media> batch) {
+    final row = (MediaQuery.sizeOf(context).width - 22) / 2;
+    final first = scroll.hasClients
+        ? math.max(0, (scroll.offset - 4) / row).floor() * 2
+        : 0;
+    final places = {for (final (i, m) in display.indexed) m.key: i};
+    setState(() {
+      for (final m in batch) {
+        confirmed.change(m, 1);
+        selected.remove(m.key);
+        dissolving[m.key] = ((places[m.key] ?? 0) - first).clamp(0, 7);
+      }
+    });
+    if (!context.still && batch.isNotEmpty) {
+      final last = batch.map((m) => dissolving[m.key]!).reduce(math.max);
+      exit = Future.delayed(_PendingTile.stagger * last + _PendingTile.beat);
+    }
+  }
+
+  void finish(Sift s) {
+    if (s.marked.count == 0) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      operation = null;
+      showSummary = false;
+      display = const [];
+      deletingKeys = const {};
+      dissolving.clear();
+    });
+  }
 
   void toggle(Sift s, Media m) {
     if (s.flag('haptic', true)) HapticFeedback.selectionClick();
@@ -554,198 +898,412 @@ class _PendingPageState extends ConsumerState<PendingPage> {
       savings: totals.weight,
     );
     if (!ok || !mounted || operation != null) return;
+    final still = context.still;
+    if (s.flag('haptic', true)) HapticFeedback.selectionClick();
     setState(() {
       operation = items;
+      display = s.pending.where((m) => !restoring.contains(m.key)).toList();
+      deletingKeys = items.map((m) => m.key).toSet();
+      dissolving.clear();
+      exit = Future.value();
       before = s.totalBytes;
       confirmed = MediaTotals();
       delta = null;
+      showSummary = false;
       done = false;
     });
     try {
+      // The tiles draw in before the first one can leave.
+      final compressed = still ? null : Future<void>.delayed(_PendingTile.beat);
       final before = await freeSpace();
+      if (compressed != null) await compressed;
       await s.deleteSelected(
         items.map((m) => m.key).toSet(),
         onConfirmed: (batch) {
-          for (final m in batch) {
-            confirmed.change(m, 1);
-            selected.remove(m.key);
+          if (mounted) {
+            dissolve(batch);
+          } else {
+            for (final m in batch) {
+              confirmed.change(m, 1);
+            }
           }
         },
       );
       final after = await freeSpace();
       if (before != null && after != null) delta = after - before;
-      if (confirmed.count > 0 && s.flag('haptic', true)) {
-        HapticFeedback.lightImpact();
-      }
     } finally {
+      // Anything not confirmed returns to full size first.
       if (mounted) setState(() => done = true);
+      if (!still) {
+        await Future.wait([
+          exit,
+          if (confirmed.count < items.length)
+            Future<void>.delayed(const Duration(milliseconds: 240)),
+        ]);
+      }
+      if (mounted) setState(() => showSummary = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(siftProvider);
-    final list = s.pending;
+    final removing = deletingPhase;
+    final list = removing ? display : s.pending;
     final staying = list.where((m) => !restoring.contains(m.key)).toList();
     final picked = staying.where((m) => selected.contains(m.key)).toList();
-    final all = picked.length == staying.length;
-    final count = picked.length;
-    final totals = MediaTotals(picked);
-    if (operation != null) {
-      return PopScope(
-        canPop: done,
-        child: Scaffold(
-          body: SafeArea(
-            child: DeletionStatus(
-              operation!,
-              confirmed,
-              done,
-              delta,
-              () {
-                if (confirmed.count == operation!.length &&
-                    s.marked.count == 0) {
-                  Navigator.pop(context);
-                } else {
-                  setState(() => operation = null);
-                }
-              },
-              before: before,
-              milestone: s.reached,
-            ),
-          ),
-        ),
-      );
-    }
+    final all = removing
+        ? operation!.length == display.length
+        : picked.length == staying.length;
+    final count = removing
+        ? operation!.length - confirmed.count
+        : picked.length;
+    final totals = MediaTotals(removing ? operation! : picked);
     return PopScope(
-      canPop: !s.deleting,
-      child: Scaffold(
-        appBar: AppBar(
-          leading: backControl(context),
-          title: const Text('Review deletions'),
-        ),
-        body: SafeArea(
-          child: list.isEmpty
-              ? const Message(
-                  'Nothing marked',
-                  'Items you swipe away will appear here. Your originals stay in the gallery until you confirm.',
-                  icon: LucideIcons.trash2,
+      canPop: operation == null ? !s.deleting : showSummary,
+      child: ColoredBox(
+        color: context.ink.bg,
+        child: AnimatedSwitcher(
+          duration: context.time(const Duration(milliseconds: 260)),
+          reverseDuration: context.time(_PendingTile.beat),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic.flipped,
+          transitionBuilder: (child, animation) => _Arrival(
+            animation: animation,
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: showSummary
+              ? Scaffold(
+                  key: const ValueKey('summary'),
+                  body: _Rise(
+                    14,
+                    child: SafeArea(
+                      child: DeletionStatus(
+                        operation!,
+                        confirmed,
+                        delta,
+                        () => finish(s),
+                        before: before,
+                        milestone: s.reached,
+                        remaining: s.marked.count > 0,
+                        haptics: s.flag('haptic', true),
+                      ),
+                    ),
+                  ),
                 )
-              : AbsorbPointer(
-                  absorbing: s.deleting,
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: gutter,
+              : queue(s, list, picked, totals, count, all),
+        ),
+      ),
+    );
+  }
+
+  Widget queue(
+    Sift s,
+    List<Media> list,
+    List<Media> picked,
+    MediaTotals totals,
+    int count,
+    bool all,
+  ) {
+    final removing = deletingPhase;
+    return Scaffold(
+      key: const ValueKey('queue'),
+      appBar: AppBar(
+        leading: backControl(context, quiet: true),
+        title: const Text('Review deletions'),
+      ),
+      body: SafeArea(
+        child: list.isEmpty
+            ? const Message(
+                'Nothing marked',
+                'Items you swipe away will appear here. Your originals stay in the gallery until you confirm.',
+                icon: LucideIcons.trash2,
+              )
+            : AbsorbPointer(
+                absorbing: s.deleting || removing,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+                      child: SizedBox(
+                        height: 44,
                         child: Row(
                           children: [
                             Expanded(
                               child: Roll(
                                 count,
                                 (n) => '$n selected',
-                                style: style(20, 650),
+                                maxLines: 1,
+                                style: style(14, 500, context.ink.muted),
                               ),
                             ),
-                            OutlinedButton(
-                              onPressed: () => setState(
-                                () => selected = all
-                                    ? {}
-                                    : list.map((m) => m.key).toSet(),
+                            AnimatedOpacity(
+                              opacity: removing ? .35 : 1,
+                              duration: context.time(_PendingTile.beat),
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: context.ink.lime,
+                                  disabledForegroundColor: context.ink.lime,
+                                  minimumSize: const Size(44, 44),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  textStyle: style(14, 600),
+                                ),
+                                onPressed: removing
+                                    ? null
+                                    : () => setState(
+                                        () => selected = all
+                                            ? {}
+                                            : list.map((m) => m.key).toSet(),
+                                      ),
+                                child: Text(
+                                  all ? 'Deselect all' : 'Select all',
+                                ),
                               ),
-                              child: Text(all ? 'Deselect all' : 'Select all'),
                             ),
                           ],
                         ),
                       ),
-                      Expanded(
-                        child: GridView.builder(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 14,
+                    ),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          GridView.builder(
+                            controller: scroll,
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                            itemCount: list.length,
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing: 10,
+                                  crossAxisSpacing: 10,
+                                ),
+                            findChildIndexCallback: (key) {
+                              final i = list.indexWhere(
+                                (m) => ValueKey(m.key) == key,
+                              );
+                              return i < 0 ? null : i;
+                            },
+                            itemBuilder: (context, i) {
+                              final m = list[i];
+                              return _PendingTile(
+                                m,
+                                key: ValueKey(m.key),
+                                active:
+                                    deletingKeys.contains(m.key) ||
+                                    selected.contains(m.key),
+                                leaving: restoring.contains(m.key),
+                                compressing:
+                                    removing &&
+                                    !done &&
+                                    deletingKeys.contains(m.key),
+                                dissolving: dissolving[m.key],
+                                locked: s.isProtected(m),
+                                toggle: () => toggle(s, m),
+                                restore: () => restore(s, m),
+                              );
+                            },
                           ),
-                          itemCount: list.length,
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                childAspectRatio: 1.16,
-                                mainAxisSpacing: 12,
-                                crossAxisSpacing: 12,
+                          // Scrolled photos fade out above the dock.
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 24,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      context.ink.bg.withValues(alpha: 0),
+                                      context.ink.bg,
+                                    ],
+                                  ),
+                                ),
                               ),
-                          findChildIndexCallback: (key) {
-                            final i = list.indexWhere(
-                              (m) => ValueKey(m.key) == key,
-                            );
-                            return i < 0 ? null : i;
-                          },
-                          itemBuilder: (context, i) {
-                            final m = list[i];
-                            return _PendingTile(
-                              m,
-                              key: ValueKey(m.key),
-                              active: selected.contains(m.key),
-                              leaving: restoring.contains(m.key),
-                              locked: s.isProtected(m),
-                              toggle: () => toggle(s, m),
-                              restore: () => restore(s, m),
-                            );
-                          },
-                        ),
+                            ),
+                          ),
+                        ],
                       ),
-                      if (s.deleting || s.loading)
-                        const LinearProgressIndicator(),
-                    ],
-                  ),
+                    ),
+                    // The delete button shows its own progress.
+                    if (s.loading && !removing) const LinearProgressIndicator(),
+                  ],
                 ),
-        ),
-        // Outside the body, so snackbars float above the delete button.
-        bottomNavigationBar: list.isEmpty
-            ? null
-            : AbsorbPointer(
-                absorbing: s.deleting,
+              ),
+      ),
+      // Outside the body, so snackbars float above the delete button.
+      bottomNavigationBar: list.isEmpty
+          ? null
+          : AbsorbPointer(
+              absorbing: s.deleting || removing,
+              child: _Rise(
+                10,
                 child: Dock(
-                  child: Row(
+                  flat: true,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        flex: 2,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Roll(
+                      Row(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: MediaQuery.sizeOf(context).width * .55,
+                            ),
+                            child: Roll(
                               totals.size,
                               (n) => totals.unknown == 0
                                   ? bytes(n)
                                   : totals.size == 0
                                   ? 'Size unknown'
                                   : 'At least ${bytes(n)}',
-                              style: style(18, 720),
+                              maxLines: 1,
+                              style: style(20, 650, context.ink.text),
                             ),
-                            Text(
-                              'estimated savings',
-                              style: style(12, 480, context.ink.muted),
+                          ),
+                          space,
+                          Expanded(
+                            child: Text(
+                              '${totals.types} · est. savings',
+                              maxLines: 1,
+                              textAlign: TextAlign.end,
+                              overflow: TextOverflow.ellipsis,
+                              style: style(13, 480, context.ink.muted).tabular,
                             ),
-                            Text(
-                              totals.types,
-                              style: style(12, 480, context.ink.muted),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      space,
-                      Expanded(
-                        flex: 4,
-                        child: MainButton(
-                          'Delete selected',
-                          s.loading || count == 0
-                              ? null
-                              : () => remove(s, picked),
-                          count: count,
-                          danger: true,
-                        ),
+                      const SizedBox(height: 12),
+                      _DeleteButton(
+                        count,
+                        s.loading || count == 0 || removing
+                            ? null
+                            : () => remove(s, picked),
+                        progress: removing
+                            ? (confirmed.count, operation!.length)
+                            : null,
                       ),
                     ],
                   ),
                 ),
               ),
+            ),
+    );
+  }
+}
+
+// How far a page has arrived, for the parts of it that also move.
+class _Arrival extends InheritedWidget {
+  const _Arrival({required this.animation, required super.child});
+  final Animation<double> animation;
+  @override
+  bool updateShouldNotify(_Arrival old) => animation != old.animation;
+}
+
+class _Rise extends StatelessWidget {
+  const _Rise(this.distance, {required this.child});
+  final double distance;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final animation = context
+        .dependOnInheritedWidgetOfExactType<_Arrival>()!
+        .animation;
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (_, child) => Transform.translate(
+        offset: Offset(0, distance * (1 - animation.value)),
+        child: child,
+      ),
+    );
+  }
+}
+
+// Becomes its own progress bar once a deletion is confirmed.
+class _DeleteButton extends StatelessWidget {
+  const _DeleteButton(this.count, this.onTap, {this.progress});
+  final int count;
+  final VoidCallback? onTap;
+  // Items confirmed so far, out of all being removed.
+  final (int, int)? progress;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final running = progress;
+    final time = context.time(_PendingTile.beat);
+    return Press(
+      enabled: onTap != null,
+      child: Semantics(
+        liveRegion: running != null,
+        child: FilledButton(
+          onPressed: onTap,
+          clipBehavior: Clip.antiAlias,
+          style: FilledButton.styleFrom(
+            animationDuration: time,
+            backgroundColor: c.danger,
+            foregroundColor: c.contrast,
+            disabledBackgroundColor: running != null ? c.soft : c.well,
+            disabledForegroundColor: running != null ? c.text : c.muted,
+            minimumSize: const Size.fromHeight(48),
+            padding: EdgeInsets.zero,
+            shape: const StadiumBorder(),
+          ),
+          child: SizedBox(
+            height: 48,
+            width: double.infinity,
+            child: Stack(
+              children: [
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: AnimatedSwitcher(
+                      duration: time,
+                      // Large text shrinks to fit rather than wrapping.
+                      child: FittedBox(
+                        key: ValueKey(running != null),
+                        fit: BoxFit.scaleDown,
+                        child: running == null
+                            ? Roll(count, (n) => 'Delete $n', maxLines: 1)
+                            : Roll(
+                                running.$1,
+                                (n) => 'Removing $n / ${running.$2}…',
+                                maxLines: 1,
+                                duration: Motion.filter,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (running != null)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 3,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(
+                        begin: 0,
+                        end: math.max(.08, running.$1 / running.$2),
+                      ),
+                      duration: context.time(Motion.progress),
+                      curve: Curves.easeOutCubic,
+                      builder: (_, v, _) => FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: v,
+                        child: ColoredBox(color: c.lime),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -757,102 +1315,163 @@ class _PendingTile extends StatelessWidget {
     super.key,
     required this.active,
     required this.leaving,
+    this.compressing = false,
+    this.dissolving,
     this.locked = false,
     required this.toggle,
     required this.restore,
   });
   static const exit = Duration(milliseconds: 180);
+  static const beat = Duration(milliseconds: 220);
+  static const stagger = Duration(milliseconds: 45);
   final Media item;
-  final bool active, leaving, locked;
+  final bool active, leaving, compressing, locked;
+  // Place in the staggered exit, once this item is confirmed deleted.
+  final int? dissolving;
   final VoidCallback toggle, restore;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
-    final duration = context.still
-        ? Duration.zero
+    final gone = dissolving != null;
+    final wait = stagger * (dissolving ?? 0);
+    final duration = context.time(
+      gone
+          ? wait + beat
+          : leaving
+          ? exit
+          : compressing
+          ? beat
+          : Motion.filter,
+    );
+    // The stagger is part of the animation, so no timers are needed.
+    final curve = gone
+        ? Interval(
+            wait.inMicroseconds / (wait + beat).inMicroseconds,
+            1,
+            curve: Curves.easeInCubic,
+          )
         : leaving
-        ? exit
-        : Motion.filter;
-    final curve = leaving ? Curves.easeInCubic : Curves.easeOutCubic;
+        ? Curves.easeInCubic
+        : Curves.easeOutCubic;
     return IgnorePointer(
-      ignoring: leaving,
-      child: AnimatedOpacity(
-        opacity: leaving ? 0 : 1,
+      ignoring: leaving || gone,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: gone ? 8 : 0),
         duration: duration,
         curve: curve,
-        child: AnimatedScale(
-          scale: leaving
-              ? .7
-              : active
-              ? 1
-              : .96,
+        builder: (_, y, child) =>
+            Transform.translate(offset: Offset(0, y), child: child),
+        child: AnimatedOpacity(
+          opacity: leaving || gone ? 0 : 1,
           duration: duration,
           curve: curve,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              GestureDetector(
-                onTap: () => preview(context, item),
-                child: MediaHero(item, child: MediaTile(item, radius: 16)),
-              ),
-              IgnorePointer(
-                child: AnimatedContainer(
-                  duration: duration,
-                  curve: curve,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: active ? 0 : .3),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: c.coral.withValues(alpha: active ? .9 : 0),
-                      width: 2,
+          child: AnimatedScale(
+            scale: gone
+                ? .8
+                : leaving
+                ? .7
+                : compressing
+                ? .94
+                : 1,
+            duration: duration,
+            curve: curve,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                TweenAnimationBuilder<double>(
+                  tween: Tween(end: active ? 1 : 0),
+                  duration: context.time(Motion.filter),
+                  curve: Curves.easeOutCubic,
+                  // A selected photo sits inside a mat with a white edge. The rest
+                  // fill their cell and are dimmed.
+                  builder: (context, t, _) => DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: c.muted.withValues(alpha: .28 * t),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                  ),
-                ),
-              ),
-              Positioned(
-                top: 0,
-                right: 0,
-                child: IconButton(
-                  tooltip: active ? 'Deselect' : 'Select',
-                  onPressed: toggle,
-                  icon: AnimatedSwitcher(
-                    duration: duration,
-                    switchInCurve: Curves.easeOutBack,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) =>
-                        ScaleTransition(scale: animation, child: child),
-                    child: CircleAvatar(
-                      key: ValueKey(active),
-                      radius: 13,
-                      backgroundColor: active ? c.coral : c.scrim,
-                      child: Icon(
-                        active ? LucideIcons.check : LucideIcons.circle,
-                        size: 19,
-                        color: active ? c.contrast : c.onMedia.text,
+                    child: Padding(
+                      padding: EdgeInsets.all(3 * t),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          GestureDetector(
+                            onTap: () => preview(context, item),
+                            child: MediaHero(
+                              item,
+                              child: MediaTile(item, radius: 14 - 3 * t),
+                            ),
+                          ),
+                          IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(
+                                  alpha: .4 * (1 - t),
+                                ),
+                                borderRadius: BorderRadius.circular(14 - 3 * t),
+                                border: Border.all(
+                                  color: c.pick.withValues(alpha: .92 * t),
+                                  width: 1.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                          // Takes out some colour while the item is removed.
+                          // Blending in place avoids a layer for every tile.
+                          TweenAnimationBuilder<double>(
+                            tween: Tween(end: compressing || gone ? .28 : 0),
+                            duration: context.time(beat),
+                            curve: Curves.easeOutCubic,
+                            builder: (_, v, _) => v == 0
+                                ? const SizedBox.shrink()
+                                : IgnorePointer(
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: Colors.grey.withValues(alpha: v),
+                                        backgroundBlendMode:
+                                            BlendMode.saturation,
+                                        borderRadius: BorderRadius.circular(
+                                          14 - 3 * t,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-              ),
-              if (locked) const Positioned(top: 8, left: 8, child: LockBadge()),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                child: IconButton(
-                  tooltip: 'Restore to kept',
-                  onPressed: restore,
-                  icon: CircleAvatar(
-                    radius: 15,
-                    backgroundColor: c.scrim,
-                    child: Icon(
-                      LucideIcons.undo2,
-                      color: c.onMedia.text,
-                      size: 18,
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: IconButton(
+                    tooltip: active ? 'Deselect' : 'Select',
+                    isSelected: active,
+                    onPressed: toggle,
+                    icon: PickMark(active),
+                  ),
+                ),
+                if (locked)
+                  const Positioned(top: 8, left: 8, child: LockBadge()),
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  child: IconButton(
+                    tooltip: 'Restore to kept',
+                    onPressed: restore,
+                    icon: CircleAvatar(
+                      radius: 13,
+                      backgroundColor: c.scrim,
+                      child: Icon(
+                        LucideIcons.undo2,
+                        color: c.onMedia.text,
+                        size: 14,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

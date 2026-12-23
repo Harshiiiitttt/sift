@@ -140,6 +140,8 @@ class Sift extends ChangeNotifier {
   List<Media> images = [], large = [], memories = [];
   late DateTime _cutoff;
   int deleted = 0, recovered = 0, photos = 0, totalBytes = 0, unknownSizes = 0;
+  // The part of totalBytes held by videos.
+  int videoBytes = 0;
   PermissionState? permission;
   bool loading = false, deleting = false;
   String? error;
@@ -161,6 +163,21 @@ class Sift extends ChangeNotifier {
   void notifyListeners() {
     version++;
     super.notifyListeners();
+  }
+
+  // Shares of the library that add up to 1. Marked items leave the photo and
+  // video shares, so nothing is counted twice.
+  ({double photos, double videos, double marked}) get storage {
+    if (totalBytes <= 0) return (photos: 0, videos: 0, marked: 0);
+    final markedVideo = _pending.values
+        .where((m) => m.video)
+        .fold(0, (n, m) => n + m.size);
+    double share(int size) => size.clamp(0, totalBytes) / totalBytes;
+    return (
+      photos: share(totalBytes - videoBytes - (marked.size - markedVideo)),
+      videos: share(videoBytes - markedVideo),
+      marked: share(marked.size),
+    );
   }
 
   int reviewedIn(Iterable<Media> group) => identical(group, media)
@@ -314,6 +331,14 @@ class Sift extends ChangeNotifier {
       e['media'] as String: Decision.values.byName(e['decision'] as String),
   };
 
+  // Confirmed deletions for each month, as 'yyyy-MM'.
+  Future<Map<String, ({int count, int size})>> removedByMonth() async => {
+    for (final e in await db.rawQuery(
+      'SELECT substr(day,1,7) month, count(*) n, sum(bytes) size FROM removals GROUP BY month',
+    ))
+      e['month'] as String: (count: e['n'] as int, size: e['size'] as int),
+  };
+
   double get swipeRatio =>
       sensitivities[prefs['sensitivity']] ?? sensitivities['balanced']!;
 
@@ -457,7 +482,7 @@ class Sift extends ChangeNotifier {
     _progress[images] = _progress[large] = _progress[memories] = 0;
     final now = DateTime.now();
     _cutoff = DateTime(now.year - 2, now.month, now.day);
-    videos = reviewed = totalBytes = unknownSizes = shielded = 0;
+    videos = reviewed = totalBytes = videoBytes = unknownSizes = shielded = 0;
     _append(list);
     media = list;
   }
@@ -482,7 +507,10 @@ class Sift extends ChangeNotifier {
         _progress[month] ??= 0;
       }
       if (states.containsKey(m.key)) _progressFor(m, 1);
-      if (m.video) videos++;
+      if (m.video) {
+        videos++;
+        videoBytes += m.size;
+      }
       totalBytes += m.size;
       if (m.size <= 0) unknownSizes++;
     }

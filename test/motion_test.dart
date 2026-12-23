@@ -120,13 +120,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       for (final label in const [
-        'All sifted.',
-        'After  ',
+        'All sifted',
+        'Gallery size',
         'Session time',
-        'Undo last swipe',
-        'Review deletions',
-        'Start another session',
-        'Return home',
+        'Undo',
+        '1 kept (50%)',
+        '1 marked (50%)',
+        'Reviewed',
+        'Review 1 deletion',
+        'New session',
+        'Home',
       ]) {
         expect(find.text(label), findsOneWidget);
         if (fits) expect(find.text(label).hitTestable(), findsOneWidget);
@@ -147,13 +150,16 @@ void main() {
     testWidgets('restore leaves the grid and can be undone (still: $still)', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final s = await open(tester);
       await tester.runAsync(
         () => s.decide({for (final m in s.media) m: Decision.trash}),
       );
       await show(tester, s, const PendingPage(), still: still, ink: ink);
       await tester.pumpAndSettle();
-      expect(find.text('Delete selected (4)'), findsOneWidget);
+      expect(find.text('Delete 4'), findsOneWidget);
       await tester.tap(find.byTooltip('Restore to kept').first);
       await tester.pump();
       if (!still) {
@@ -165,13 +171,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.pending.length, 3);
       expect(s.marked.size, 9000000);
-      expect(find.text('Delete selected (3)'), findsOneWidget);
+      expect(find.text('Delete 3'), findsOneWidget);
       await tester.tap(find.text('Undo'));
       await work(tester);
       await tester.pumpAndSettle();
       expect(s.pending.length, 4);
       expect(s.marked.size, 10000000);
-      expect(find.text('Delete selected (4)'), findsOneWidget);
+      expect(find.text('Delete 4'), findsOneWidget);
       expect(find.byTooltip('Deselect'), findsNWidgets(4));
       expect(tester.takeException(), isNull);
       await close(tester, s);

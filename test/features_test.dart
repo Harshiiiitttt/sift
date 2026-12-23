@@ -8,7 +8,6 @@ import 'package:sift/browse.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
 import 'package:sift/discovery.dart';
-import 'package:sift/effects.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/history.dart';
 import 'package:sift/library.dart';
@@ -16,7 +15,6 @@ import 'package:sift/media.dart';
 import 'package:sift/session.dart';
 import 'package:sift/smart.dart' show SmartPage, visibleMatches;
 import 'package:sift/store.dart';
-import 'package:sift/totals.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class Item extends Media {
@@ -255,7 +253,7 @@ void main() {
         await work(tester);
         final card = find.byKey(ValueKey(s.media.first.key)).first;
         final before = tester.getSize(card);
-        expect(find.textContaining('estimated savings'), findsOneWidget);
+        expect(find.textContaining('Nov 5, 2025'), findsOneWidget);
         expect(find.text('Tap photo to zoom'), findsOneWidget);
         await tester.tap(find.byTooltip('Focus mode'));
         if (still) {
@@ -264,7 +262,7 @@ void main() {
         } else {
           await tester.pumpAndSettle();
         }
-        expect(find.textContaining('estimated savings'), findsNothing);
+        expect(find.textContaining('Nov 5, 2025'), findsNothing);
         expect(find.text('Tap photo to zoom'), findsNothing);
         expect(find.byTooltip('Undo').hitTestable(), findsNothing);
         expect(find.byTooltip('Keep').hitTestable(), findsOneWidget);
@@ -274,37 +272,13 @@ void main() {
               tester.getCenter(find.byTooltip('Keep')).dx,
           closeTo(390, 2),
         );
-        await tester.tap(find.byTooltip('Focus mode'));
+        await tester.tap(find.byTooltip('Exit focus mode'));
         await tester.pumpAndSettle();
         expect(tester.getSize(card), before);
         expect(tester.takeException(), isNull);
         await close(tester, s);
       });
     }
-
-    testWidgets('quick clean labels match in size on narrow phones', (
-      tester,
-    ) async {
-      final s = await load(tester, [Item('a')]);
-      for (final width in [320.0, 360.0, 412.0]) {
-        tester.view.physicalSize = Size(width, 800);
-        await show(tester, s, const Scaffold(body: HomePage()));
-        await tester.pump(const Duration(milliseconds: 500));
-        final heights = {
-          for (final name in ['Random', 'Screenshots', 'Duplicates'])
-            tester.getRect(find.text(name)).height.toStringAsFixed(1),
-        };
-        expect(heights.length, 1);
-        if (width >= 360) {
-          expect(
-            tester.widget<Text>(find.text('Screenshots')).style!.fontSize,
-            greaterThan(13),
-          );
-        }
-      }
-      expect(tester.takeException(), isNull);
-      await close(tester, s);
-    });
 
     testWidgets('session progress follows a drag and springs back', (
       tester,
@@ -450,62 +424,6 @@ void main() {
       expect(r.count, 3);
       expect(tester.takeException(), isNull);
       await close(tester, s);
-    });
-
-    testWidgets('on this day appears only when there is something to show', (
-      tester,
-    ) async {
-      final now = DateTime.now();
-      final items = [
-        for (final y in [2, 4])
-          Item('$y', date: DateTime(now.year - y, now.month, now.day)),
-        Item('other', date: now.subtract(const Duration(days: 40))),
-      ];
-      final s = await load(tester, items);
-      await show(tester, s, Scaffold(body: OnThisDayCard(s)));
-      expect(find.text('On this day'), findsOneWidget);
-      expect(
-        find.text('2 memories · ${now.year - 4}–${now.year - 2}'),
-        findsOneWidget,
-      );
-      await tester.runAsync(
-        () => s.decide({for (final m in items) m: Decision.keep}),
-      );
-      await show(tester, s, Scaffold(body: OnThisDayCard(s, top: 1)));
-      expect(find.text('On this day'), findsNothing);
-      await close(tester, s);
-    });
-
-    testWidgets('deletion result shows before, after and the milestone', (
-      tester,
-    ) async {
-      final list = [Item('a', size: 100000000)];
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: DeletionStatus(
-              list,
-              MediaTotals(list),
-              true,
-              null,
-              () {},
-              before: 400000000,
-              milestone: 100000000,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('400 MB'), findsOneWidget);
-      expect(find.text('300 MB'), findsOneWidget);
-      expect(find.text('Milestone reached · 100 MB freed'), findsOneWidget);
-      await tester.pumpWidget(
-        const MaterialApp(home: BeforeAfter(2007000000, 1984000000)),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('2.01 GB'), findsOneWidget);
-      expect(find.text('1.98 GB'), findsOneWidget);
-      expect(tester.takeException(), isNull);
     });
   });
 }

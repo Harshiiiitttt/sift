@@ -8,7 +8,6 @@ import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'design.dart';
 import 'gallery.dart';
-import 'library.dart' show tally;
 import 'store.dart';
 import 'thumbnail_cache.dart';
 

@@ -1,0 +1,519 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:photo_manager/photo_manager.dart';
+import 'package:sqflite/sqflite.dart';
+import 'gallery.dart';
+
+final siftProvider = ChangeNotifierProvider<Sift>(
+  (ref) => throw StateError('Database not opened'),
+);
+const sizes = {
+  10: '10 items',
+  20: '20 items',
+  50: '50 items',
+  100: '100 items',
+  0: 'Unlimited',
+};
+
+enum Decision { keep, trash, star }
+
+typedef RowData = Map<String, Object?>;
+
+class Round {
+  Round(
+    this.id,
+    this.label,
+    this.keys,
+    this.started,
+    this.elapsed,
+    this.done,
+    this.actions,
+  );
+  final int id, started;
+  final String label;
+  final List<String> keys;
+  final List<RowData> actions;
+  int elapsed;
+  bool done;
+  int archivedCount = 0;
+  int get count => archivedCount + actions.length;
+  int get marked =>
+      actions.where((a) => a['decision'] == Decision.trash.name).length;
+  int get savings => actions
+      .where((a) => a['decision'] == Decision.trash.name)
+      .fold(0, (n, a) => n + (a['bytes'] as int));
+  int cursor = 0;
+}
+
+class Sift extends ChangeNotifier {
+  Sift(this.db, this.gallery) {
+    _index([]);
+    gallery.catalog = Catalog(db);
+    gallery.onPermission = (value) {
+      permission = value;
+      if (!value.hasAccess || value.isLimited) {
+        _index([]);
+        albums = [];
+        notifyListeners();
+      }
+    };
+  }
+  final Database db;
+  final Gallery gallery;
+  final prefs = <String, dynamic>{};
+  final states = <String, Decision>{};
+  final reviews = <String, int>{};
+  final rounds = <Round>[];
+  final activity = <String, int>{};
+  Map<String, Media> byKey = {};
+  List<Media> media = [];
+  List<AssetPathEntity> albums = [];
+  Map<String, List<Media>> months = {};
+  List<Media> images = [], large = [], memories = [];
+  late DateTime _cutoff;
+  int deleted = 0, recovered = 0, photos = 0, totalBytes = 0, unknownSizes = 0;
+  PermissionState? permission;
+  bool loading = false, deleting = false;
+  String? error;
+  bool _again = false;
+  Completer<void>? _indexing;
+  Future<void> get indexReady => _indexing?.future ?? Future.value();
+  bool get access => permission?.hasAccess == true;
+  int get goal => prefs['goal'] ?? 20;
+  int get limit => prefs['limit'] ?? 20;
+  int get today => activity[dayKey(DateTime.now())] ?? 0;
+  bool flag(String key, [bool fallback = false]) => prefs[key] ?? fallback;
+  final _pending = <String, Media>{};
+  List<Media> get pending => _pending.values.toList(growable: false);
+  final _progress = Map<List<Media>, int>.identity();
+  int reviewed = 0, videos = 0, revision = 0;
+  int reviewedIn(Iterable<Media> group) => identical(group, media)
+      ? reviewed
+      : _progress[group] ??
+            group.where((m) => states.containsKey(m.key)).length;
+  void _progressFor(Media m, int delta) {
+    final month = months[m.month];
+    if (month != null) _progress[month] = (_progress[month] ?? 0) + delta;
+    reviewed += delta;
+    if (!m.video) {
+      _progress[images] = (_progress[images] ?? 0) + delta;
+      if (m.date.isBefore(_cutoff)) {
+        _progress[memories] = (_progress[memories] ?? 0) + delta;
+      }
+    }
+    if (m.size >= 50000000) _progress[large] = (_progress[large] ?? 0) + delta;
+    if (states[m.key] == Decision.trash) {
+      _pending[m.key] = m;
+    } else {
+      _pending.remove(m.key);
+    }
+  }
+
+  Iterable<Round> get unfinished =>
+      rounds.where((r) => !r.done && upcoming(r).isNotEmpty);
+  Iterable<Media> upcoming(Round r) sync* {
+    for (int i = r.cursor; i < r.keys.length; i++) {
+      final m = byKey[r.keys[i]];
+      if (m != null && !states.containsKey(m.key)) yield m;
+    }
+  }
+
+  static Future<Sift> open({
+    DatabaseFactory? factory,
+    Gallery? gallery,
+    String? path,
+  }) async {
+    if (factory == null) {
+      final directory = Platform.isIOS
+          ? (await device.invokeMethod<String>('storage'))!
+          : await getDatabasesPath();
+      path = '$directory/sift.db';
+    }
+    final db = await (factory ?? databaseFactory).openDatabase(
+      path ?? inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        version: 2,
+        onUpgrade: (db, old, version) async {
+          if (old < 2) await Catalog.create(db);
+        },
+        onCreate: (db, _) async {
+          await db.execute(
+            'CREATE TABLE prefs (name TEXT PRIMARY KEY, value TEXT)',
+          );
+          await db.execute(
+            'CREATE TABLE sessions (id INTEGER PRIMARY KEY, label TEXT, items TEXT, started INTEGER, elapsed INTEGER DEFAULT 0, done INTEGER DEFAULT 0)',
+          );
+          await db.execute(
+            'CREATE TABLE events (id INTEGER PRIMARY KEY, media TEXT, decision TEXT, bytes INTEGER, day TEXT, session INTEGER, video INTEGER)',
+          );
+          await db.execute('CREATE INDEX event_media ON events(media)');
+          await db.execute(
+            'CREATE TABLE removals (media TEXT PRIMARY KEY, bytes INTEGER, day TEXT)',
+          );
+          await db.execute(
+            'CREATE TABLE scans (media TEXT PRIMARY KEY, hash TEXT, visual INTEGER, focus REAL)',
+          );
+          await Catalog.create(db);
+        },
+      ),
+    );
+    final model = Sift(db, gallery ?? Gallery());
+    for (final p in await db.query('prefs')) {
+      model.prefs[p['name'] as String] = jsonDecode(p['value'] as String);
+    }
+    await model._history();
+    return model;
+  }
+
+  Future<void> _history() async {
+    final grouped = <int, List<RowData>>{};
+    // Load one current decision per revision. Historical actions are only
+    // needed for undo in open sessions, not for the statistics list.
+    for (final a in await db.rawQuery('''
+      SELECT last.id,last.media,last.decision,first.day,first.video
+      FROM (SELECT min(id) lo,max(id) hi FROM events GROUP BY media) ids
+      JOIN events last ON last.id=ids.hi JOIN events first ON first.id=ids.lo
+    ''')) {
+      _record(a);
+    }
+    for (final a in await db.rawQuery(
+      'SELECT e.* FROM sessions s JOIN events e ON e.session=s.id WHERE s.done=0 ORDER BY e.id',
+    )) {
+      (grouped[a['session'] as int] ??= []).add(a);
+    }
+    for (final row in await db.rawQuery(
+      'SELECT s.*, (SELECT count(*) FROM events e WHERE e.session=s.id) n FROM sessions s ORDER BY id DESC',
+    )) {
+      final id = row['id'] as int;
+      final done = row['done'] == 1;
+      rounds.add(
+        Round(
+          id,
+          row['label'] as String,
+          done ? [] : List<String>.from(jsonDecode(row['items'] as String)),
+          row['started'] as int,
+          row['elapsed'] as int,
+          done,
+          grouped[id] ?? [],
+        )..archivedCount = done ? row['n'] as int : 0,
+      );
+    }
+    for (final row in await db.query('removals')) {
+      recovered += row['bytes'] as int;
+      deleted++;
+      states.remove(row['media']);
+    }
+  }
+
+  void _record(RowData row) {
+    final key = row['media'] as String;
+    final date = row['day'] as String;
+    if (!reviews.containsKey(key)) {
+      activity[date] = (activity[date] ?? 0) + 1;
+      if (row['video'] == 0) photos++;
+    }
+    reviews[key] = row['id'] as int;
+    states[key] = Decision.values.byName(row['decision'] as String);
+  }
+
+  Future<void> set(String key, dynamic value) async {
+    await db.insert('prefs', {
+      'name': key,
+      'value': jsonEncode(value),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    prefs[key] = value;
+    notifyListeners();
+  }
+
+  void _index(List<Media> list) {
+    media = [];
+    byKey = {};
+    months = {};
+    _pending.clear();
+    _progress.clear();
+    images = [];
+    large = [];
+    memories = [];
+    _progress[images] = _progress[large] = _progress[memories] = 0;
+    final now = DateTime.now();
+    _cutoff = DateTime(now.year - 2, now.month, now.day);
+    videos = reviewed = totalBytes = unknownSizes = 0;
+    _append(list);
+    media = list;
+  }
+
+  void _append(List<Media> list) {
+    revision++;
+    final oldLarge = large.length;
+    media.addAll(list);
+    for (final m in list) {
+      byKey[m.key] = m;
+      if (!m.video) {
+        images.add(m);
+        if (m.date.isBefore(_cutoff)) memories.add(m);
+      }
+      if (m.size >= 50000000) large.add(m);
+      final month = months[m.month] ??= [];
+      month.add(m);
+      _progress[month] ??= 0;
+      if (states.containsKey(m.key)) _progressFor(m, 1);
+      if (m.video) videos++;
+      totalBytes += m.size;
+      if (m.size <= 0) unknownSizes++;
+    }
+    if (large.length > oldLarge && large.length > 1) {
+      large.sort((a, b) => b.size.compareTo(a.size));
+    }
+  }
+
+  bool _albumsDirty = true;
+  Future<void> loadAlbums() async {
+    if (!_albumsDirty || !access) return;
+    final paths = await gallery.folders();
+    if (!access) return;
+    albums = paths;
+    _albumsDirty = false;
+    notifyListeners();
+  }
+
+  Future<void> refresh({bool ask = false}) async {
+    if (loading || deleting) {
+      _again = true;
+      return;
+    }
+    loading = true;
+    _indexing = Completer<void>();
+    _albumsDirty = true;
+    final progressive = media.isEmpty;
+    final repaint = Stopwatch()..start();
+    gallery.onPage = (page) {
+      if (!progressive) return;
+      final first = media.isEmpty;
+      _append(page);
+      if (first || repaint.elapsedMilliseconds >= 180) {
+        repaint.reset();
+        notifyListeners();
+      }
+    };
+    error = null;
+    notifyListeners();
+    try {
+      final result = await gallery.load(
+        ask: ask,
+        firstPage: (items) {
+          if (media.isEmpty) {
+            _index(items);
+            notifyListeners();
+          }
+        },
+      );
+      permission = result.permission;
+      if (result.albums.isNotEmpty) albums = result.albums;
+      if (progressive &&
+          media.length == result.media.length &&
+          media.isNotEmpty) {
+        media = result.media;
+      } else if (!identical(media, result.media)) {
+        _index(result.media);
+      }
+    } catch (_) {
+      error = 'Could not read the gallery. Check access and try again.';
+      _index([]);
+      albums = [];
+    } finally {
+      gallery.onPage = null;
+      loading = false;
+      _indexing?.complete();
+      _indexing = null;
+      notifyListeners();
+    }
+    if (_again) {
+      _again = false;
+      unawaited(refresh());
+    }
+  }
+
+  Future<Round?> start(String label, Iterable<Media> source, int limit) async {
+    final eligible = source.where(
+      (m) => !states.containsKey(m.key) && (!m.video || flag('videos', true)),
+    );
+    final keys = (limit == 0 ? eligible : eligible.take(limit))
+        .map((m) => m.key)
+        .toList();
+    if (keys.isEmpty) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = await db.insert('sessions', {
+      'label': label,
+      'items': jsonEncode(keys),
+      'started': now,
+    });
+    final r = Round(id, label, keys, now, 0, false, []);
+    rounds.insert(0, r);
+    notifyListeners();
+    return r;
+  }
+
+  // Session time, decisions and the undo history commit together.
+  Future<void> decide(
+    Map<Media, Decision> choices, {
+    Round? round,
+    int elapsed = 0,
+  }) async {
+    if (choices.isEmpty || deleting) return;
+    if (round != null &&
+        (round.done ||
+            choices.length != 1 ||
+            upcoming(round).firstOrNull?.key != choices.keys.first.key)) {
+      throw StateError('The gallery changed.');
+    }
+    final rows = <RowData>[];
+    final day = dayKey(DateTime.now());
+    final batch = db.batch();
+    for (final e in choices.entries) {
+      final m = e.key;
+      final row = {
+        'media': m.key,
+        'decision': e.value.name,
+        'bytes': m.size,
+        'day': day,
+        'session': round?.id,
+        'video': m.video ? 1 : 0,
+      };
+      rows.add(row);
+      batch.insert('events', row);
+    }
+    if (round != null) {
+      batch.update(
+        'sessions',
+        {'elapsed': elapsed},
+        where: 'id=?',
+        whereArgs: [round.id],
+      );
+    }
+    final ids = await batch.commit();
+    for (int i = 0; i < rows.length; i++) {
+      final row = {...rows[i], 'id': ids[i]};
+      final m = byKey[row['media']];
+      final prior = states.containsKey(row['media']);
+      _record(row);
+      if (m != null) _progressFor(m, prior ? 0 : 1);
+      if (round != null) {
+        round.actions.add(row);
+        round.elapsed = elapsed;
+        round.cursor =
+            round.keys.indexOf(row['media'] as String, round.cursor) + 1;
+      }
+    }
+    notifyListeners();
+  }
+
+  bool canUndo(Round r) =>
+      r.actions.isNotEmpty &&
+      byKey.containsKey(r.actions.last['media']) &&
+      reviews[r.actions.last['media']] == r.actions.last['id'];
+  Future<void> undo(Round r) async {
+    if (!canUndo(r)) return;
+    final row = r.actions.last;
+    final key = row['media'] as String;
+    await db.delete('events', where: 'id=?', whereArgs: [row['id']]);
+    r.actions.removeLast();
+    r.cursor = r.keys.indexOf(key);
+    states.remove(key);
+    if (byKey[key] != null) _progressFor(byKey[key]!, -1);
+    reviews.remove(key);
+    final day = row['day'] as String;
+    activity[day] = activity[day]! - 1;
+    if (row['video'] == 0) photos--;
+    notifyListeners();
+  }
+
+  Future<void> reopenAndUndo(Round r) async {
+    if (!canUndo(r)) return;
+    await db.update(
+      'sessions',
+      {'done': 0, 'items': jsonEncode(r.keys)},
+      where: 'id=?',
+      whereArgs: [r.id],
+    );
+    r.done = false;
+    await undo(r);
+  }
+
+  Future<void> finish(Round r, int elapsed) async {
+    await db.update(
+      'sessions',
+      {'done': 1, 'elapsed': elapsed, 'items': '[]'},
+      where: 'id=?',
+      whereArgs: [r.id],
+    );
+    r.done = true;
+    r.elapsed = elapsed;
+    notifyListeners();
+  }
+
+  Future<int> deleteSelected(Set<String> selection) async {
+    if (deleting || loading) return 0;
+    final chosen = pending.where((m) => selection.contains(m.key)).toList();
+    if (chosen.isEmpty) return 0;
+    deleting = true;
+    notifyListeners();
+    int count = 0;
+    try {
+      for (int i = 0; i < chosen.length; i += 200) {
+        final group = chosen.skip(i).take(200).toList();
+        final result = await gallery.remove(group);
+        final confirmed = group.where((m) => result.contains(m.key)).toList();
+        final b = db.batch();
+        for (final m in confirmed) {
+          b.insert('removals', {
+            'media': m.key,
+            'bytes': m.size,
+            'day': dayKey(DateTime.now()),
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          b.delete('scans', where: 'media=?', whereArgs: [m.scanKey]);
+        }
+        await b.commit(noResult: true);
+        for (final m in confirmed) {
+          states.remove(m.key);
+          recovered += m.size;
+          deleted++;
+          count++;
+        }
+        if (confirmed.length != group.length) break;
+      }
+    } catch (_) {
+      error = 'Some items could not be deleted.';
+    } finally {
+      deleting = false;
+      _again = false;
+      _index(
+        media
+            .where(
+              (m) => !selection.contains(m.key) || states.containsKey(m.key),
+            )
+            .toList(),
+      );
+      notifyListeners();
+      await refresh();
+    }
+    return count;
+  }
+
+  Future<void> reset() async {
+    final batch = db.batch();
+    for (final table in ['events', 'sessions', 'removals', 'scans']) {
+      batch.delete(table);
+    }
+    await batch.commit(noResult: true);
+    rounds.clear();
+    states.clear();
+    reviews.clear();
+    activity.clear();
+    _index(media);
+    recovered = deleted = photos = 0;
+    notifyListeners();
+  }
+}

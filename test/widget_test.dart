@@ -1,0 +1,110 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:sift/analysis.dart';
+import 'package:sift/deck.dart';
+import 'package:sift/design.dart';
+import 'package:sift/navigation.dart';
+import 'package:sift/store.dart';
+
+void main() {
+  test(
+    'file hashing matches identical originals and distinguishes other photos',
+    () async {
+      final file = File('assets/coast.jpg');
+      final hash = await fileDigest(file.path);
+      expect(hash, await fileDigest(file.absolute.path));
+      expect(hash, isNot(await fileDigest('assets/bridge.jpg')));
+      expect(features(await file.readAsBytes()).focus, greaterThan(0));
+    },
+  );
+  test(
+    'swipe threshold, quick flick, reversed directions and vertical guard',
+    () {
+      Decision? move(
+        double dx,
+        double dy, {
+        double speed = 0,
+        bool reverse = false,
+      }) => direction(Offset(dx, dy), Offset(speed, 0), 300, reverse);
+      expect(move(-35, 0), isNull);
+      expect(move(-200, 0), Decision.trash);
+      expect(move(120, 0), Decision.keep);
+      expect(move(160, 0, reverse: true), Decision.trash);
+      expect(move(30, 0, speed: 1150), Decision.keep);
+      expect(move(2, 3, speed: 2000), isNull);
+      expect(move(30, -150), Decision.star);
+      expect(move(40, 180), isNull);
+    },
+  );
+  test(
+    'perceptual grouping handles signed values and excludes distant images',
+    () {
+      expect(near(-1, 0), false);
+      expect(near(0, 63), true);
+      expect(near(0, 127), false);
+      expect(similar({'a': 0, 'b': 7, 'c': -1}), [
+        ['a', 'b'],
+      ]);
+      final blank = img.Image(width: 40, height: 40);
+      expect(features(Uint8List.fromList(img.encodePng(blank))).focus, 0);
+      expect(classify('Grand total 12.90'), 'Receipts');
+      expect(classify('Type a message'), 'Conversations');
+    },
+  );
+  testWidgets('a cancelled drag returns, a committed swipe fires only once', (
+    tester,
+  ) async {
+    final decisions = <Decision>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: InkSet.dark.theme(),
+        home: Scaffold(
+          body: Deck(
+            cards: const [ColoredBox(key: Key('photo'), color: Colors.blue)],
+            caption: 'Photo',
+            commit: (d) async => decisions.add(d),
+          ),
+        ),
+      ),
+    );
+    await tester.drag(find.byKey(const Key('photo')), const Offset(38, 0));
+    await tester.pumpAndSettle();
+    expect(decisions, isEmpty);
+    await tester.drag(find.byKey(const Key('photo')), const Offset(-240, 0));
+    await tester.tap(find.byTooltip('Keep'));
+    await tester.pumpAndSettle();
+    expect(decisions, [Decision.trash]);
+  });
+  testWidgets('custom bar handles interrupted tab transitions at small width', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var tab = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: InkSet.dark.theme(),
+        home: StatefulBuilder(
+          builder: (context, update) => Scaffold(
+            bottomNavigationBar: SiftNav(
+              index: tab,
+              select: (i) => update(() => tab = i),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Library'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(tab, 2);
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(tab, 0);
+    expect(tester.takeException(), isNull);
+  });
+}

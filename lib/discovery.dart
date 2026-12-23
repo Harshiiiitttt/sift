@@ -38,15 +38,29 @@ SmartMode? modeFor(String? feed) => feed == null || feed == largeFeed
     ? SmartMode.blur
     : SmartMode.screenshots;
 
-// One work queue per catalog. A visible category takes priority over warmup.
+// One work queue per catalog. A visible category takes priority over warmup,
+// which prepares every category at a gentle pace while nothing is open.
 class Discovery extends ChangeNotifier {
   Discovery(this.s);
   final Sift s;
+  // A blur scan also stores the fingerprints used to find similar photos.
+  static const _warmup = [
+    SmartMode.blur,
+    SmartMode.screenshots,
+    SmartMode.duplicates,
+  ];
+  static const _rest = Duration(milliseconds: 32);
+  static String _column(SmartMode mode) => switch (mode) {
+    SmartMode.duplicates => 'hash',
+    SmartMode.screenshots => 'category',
+    SmartMode.blur || SmartMode.similar => 'visual',
+  };
   final groups = {
     for (final mode in SmartMode.values) mode: <String, List<Media>>{},
   };
   final _active = <Object, SmartMode>{};
   final _dirty = <String, RowData>{};
+  final _unsaved = <String>{};
   Future<void> _flush() async {
     if (_dirty.isEmpty) return;
     final pending = Map.of(_dirty);
@@ -58,6 +72,7 @@ class Discovery extends ChangeNotifier {
     for (final e in pending.entries) {
       if (identical(_dirty[e.key], e.value)) _dirty.remove(e.key);
     }
+    if (_dirty.isEmpty) _unsaved.clear();
   }
 
   final _cache = <String, RowData>{};
@@ -65,9 +80,16 @@ class Discovery extends ChangeNotifier {
   final _visual = SimilarIndex();
   final _todo = {for (final mode in SmartMode.values) mode: <Media>[]};
   final _position = <SmartMode, int>{}, _errors = <SmartMode, int>{};
-  final _seen = <String>{};
+  final _seen = <String>{}, _unreadable = <String>{};
+  // Files that can only be compared because another size is unknown. They are
+  // hashed when Duplicates is opened, never during warmup.
+  final _unsized = <String, Media>{};
+  // Work interrupted by an opened category, picked up again later.
+  final _parked = <String, Future<RowData>>{};
+  Completer<void>? _pause;
+  Timer? _resting;
   List<Media>? _library;
-  int _read = 0, _epoch = 0, _warmLimit = 0, _photos = 0;
+  int _read = 0, _epoch = 0;
   bool suspendWarmup = false;
   bool _running = false, _enabled = false, paused = false;
   String? error;
@@ -76,8 +98,10 @@ class Discovery extends ChangeNotifier {
       error == null &&
       (s.loading ||
           _read < s.media.length ||
-          (_position[m] ?? 0) < _todo[m]!.length ||
-          (_running && _dirty.isNotEmpty));
+          _waiting(m) ||
+          (m == SmartMode.duplicates && _unsized.isNotEmpty) ||
+          (_running && _unsaved.contains(_column(m))));
+  bool _waiting(SmartMode m) => (_position[m] ?? 0) < _todo[m]!.length;
   void start() {
     if (_enabled) return;
     _enabled = true;
@@ -88,18 +112,39 @@ class Discovery extends ChangeNotifier {
   void watch(Object owner, SmartMode mode) {
     _active[owner] = mode;
     error = null;
+    _interrupt();
     wake();
   }
 
-  void leave(Object owner) => _active.remove(owner);
+  void leave(Object owner) {
+    if (_active.remove(owner) != null) wake();
+  }
+
+  void _interrupt() {
+    _resting?.cancel();
+    _resting = null;
+    final pause = _pause;
+    _pause = null;
+    if (pause != null && !pause.isCompleted) pause.complete();
+  }
+
+  // Rests between background items, ending early if a category is opened.
+  Future<void> _breathe() {
+    final pause = _pause = Completer<void>();
+    _resting = Timer(_rest, _interrupt);
+    return pause.future;
+  }
+
   void clear() {
     _epoch++;
     _read = 0;
-    _warmLimit = 0;
-    _photos = 0;
     _library = null;
     _cache.clear();
     _dirty.clear();
+    _unsaved.clear();
+    _unreadable.clear();
+    _unsized.clear();
+    _parked.clear();
     _sizes.clear();
     _seen.clear();
     _visual.clear();
@@ -118,6 +163,7 @@ class Discovery extends ChangeNotifier {
     s.removeListener(wake);
     _enabled = false;
     _epoch++;
+    _interrupt();
     super.dispose();
   }
 
@@ -130,7 +176,7 @@ class Discovery extends ChangeNotifier {
     if (_library != null && !identical(_library, s.media)) clear();
     _library = s.media;
     if (_running) return;
-    final m = _next;
+    final m = _next();
     if (_read >= s.media.length && m == null && _dirty.isEmpty) return;
     if (_active.isEmpty && suspendWarmup) return;
     _running = true;
@@ -141,11 +187,34 @@ class Discovery extends ChangeNotifier {
     if (identical(_library, prior)) _library = next;
   }
 
-  SmartMode? get _next {
-    final mode = _active.values.lastOrNull ?? SmartMode.blur;
-    final n = _position[mode] ?? 0;
-    if (_active.isEmpty && (suspendWarmup || n >= _warmLimit)) return null;
-    return n < _todo[mode]!.length ? mode : null;
+  SmartMode? _next() {
+    final mode = _active.values.lastOrNull;
+    if (mode == null) {
+      return suspendWarmup ? null : _warmup.where(_waiting).firstOrNull;
+    }
+    if (mode == SmartMode.duplicates && _unsized.isNotEmpty) {
+      for (final m in _unsized.values.toList()) {
+        _candidate(m);
+      }
+      _unsized.clear();
+    }
+    return _waiting(mode) ? mode : null;
+  }
+
+  // Blurry and Similar share one analysis, so finishing it advances both.
+  void _advance(SmartMode mode) {
+    _position[mode] = (_position[mode] ?? 0) + 1;
+    if (_column(mode) != 'visual') return;
+    for (final twin in const [SmartMode.blur, SmartMode.similar]) {
+      final queue = _todo[twin]!;
+      int n = _position[twin] ?? 0;
+      while (n < queue.length &&
+          (_unreadable.contains(queue[n].scanKey) ||
+              _cache[queue[n].scanKey]?['visual'] != null)) {
+        n++;
+      }
+      _position[twin] = n;
+    }
   }
 
   void _add(SmartMode mode, String key, Media m) =>
@@ -167,8 +236,13 @@ class Discovery extends ChangeNotifier {
     }
   }
 
-  void _candidate(Media m) {
-    if (_cache[m.scanKey]?['hash'] == null && _seen.add(m.key)) {
+  void _candidate(Media m, {bool unsized = false}) {
+    if (_cache[m.scanKey]?['hash'] != null || _seen.contains(m.key)) return;
+    if (unsized) {
+      _unsized[m.key] = m;
+    } else {
+      _unsized.remove(m.key);
+      _seen.add(m.key);
       _todo[SmartMode.duplicates]!.add(m);
     }
   }
@@ -176,9 +250,6 @@ class Discovery extends ChangeNotifier {
   void _enqueue(Media m) {
     final row = _cache[m.scanKey] ?? {};
     _accept(m, row);
-    if (!m.video && _photos++ < 20 && row['visual'] == null) {
-      _warmLimit++;
-    }
     if (!m.video && row['visual'] == null) {
       _todo[SmartMode.blur]!.add(m);
       _todo[SmartMode.similar]!.add(m);
@@ -190,12 +261,16 @@ class Discovery extends ChangeNotifier {
     if (m.size == 0 && peers.isEmpty) {
       for (final list in _sizes.values) {
         for (final item in list) {
-          _candidate(item);
+          _candidate(item, unsized: true);
         }
       }
     }
-    if (peers.length == 1) _candidate(peers.first);
-    if (peers.isNotEmpty || _sizes.containsKey(0)) _candidate(m);
+    if (m.size != 0 && peers.isNotEmpty) {
+      if (peers.length == 1) _candidate(peers.first);
+      _candidate(m);
+    } else if (_sizes.containsKey(0)) {
+      _candidate(m, unsized: true);
+    }
     peers.add(m);
   }
 
@@ -216,6 +291,24 @@ class Discovery extends ChangeNotifier {
     return {'visual': info.hash, 'focus': info.focus};
   }
 
+  // Returns null when an opened category should run before this item.
+  Future<RowData?> _work(Media m, SmartMode mode, bool warming) async {
+    final id = '${_column(mode)}/${m.scanKey}';
+    final work = _parked.remove(id) ?? _analyze(m, mode);
+    if (!warming) return work;
+    final pause = _pause = Completer<void>();
+    final epoch = _epoch;
+    final part = await Future.any<RowData?>([
+      work,
+      pause.future.then((_) => null),
+    ]);
+    if (part != null || epoch != _epoch) return part;
+    final urgent = _active.values.lastOrNull;
+    if (urgent != null && _column(urgent) == _column(mode)) return work;
+    _parked[id] = work;
+    return null;
+  }
+
   Future<void> _pump() async {
     final epoch = _epoch;
     final timer = Stopwatch()..start();
@@ -227,6 +320,8 @@ class Discovery extends ChangeNotifier {
           !s.deleting &&
           s.access &&
           (_active.isNotEmpty || !suspendWarmup)) {
+        final warming = _active.isEmpty;
+        bool analyzed = false;
         if (_read < s.media.length) {
           final page = s.media.skip(_read).take(_read == 0 ? 40 : 240).toList();
           final rows = await s.db.query(
@@ -243,40 +338,50 @@ class Discovery extends ChangeNotifier {
           }
           _read += page.length;
         } else {
-          final mode = _next;
+          final mode = _next();
           if (mode == null) break;
-          final i = _position[mode] ?? 0;
-          final item = _todo[mode]![i];
+          final item = _todo[mode]![_position[mode] ?? 0];
           final key = item.scanKey;
-          final column = switch (mode) {
-            SmartMode.duplicates => 'hash',
-            SmartMode.screenshots => 'category',
-            _ => 'visual',
-          };
+          final column = _column(mode);
           if (_cache[key]?[column] == null) {
+            analyzed = true;
             try {
-              final part = await _analyze(item, mode);
+              final part = await _work(item, mode, warming);
               if (epoch != _epoch) break;
+              if (part == null) continue;
               final row = {'media': key, ...?_cache[key], ...part};
               _dirty[key] = row;
+              _unsaved.add(column);
               _cache[key] = row;
               _accept(item, part);
             } catch (_) {
               if (epoch != _epoch) break;
               _errors[mode] = failed(mode) + 1;
+              if (column == 'visual') {
+                _unreadable.add(key);
+                final twin = mode == SmartMode.blur
+                    ? SmartMode.similar
+                    : SmartMode.blur;
+                _errors[twin] = failed(twin) + 1;
+              }
             }
           }
-          _position[mode] = i + 1;
+          _advance(mode);
         }
-        if (_dirty.length >= 12 || timer.elapsedMilliseconds >= 180) {
-          await _flush();
-        }
-        if (first || timer.elapsedMilliseconds >= 180) {
+        // Repaint less often when nobody is waiting for the results.
+        final due = timer.elapsedMilliseconds >= (warming ? 400 : 180);
+        if (_dirty.length >= 12 || due) await _flush();
+        if (first || due) {
           first = false;
           timer.reset();
           notifyListeners();
         }
-        await Future<void>.delayed(Duration.zero);
+        if (epoch != _epoch) break;
+        if (analyzed && warming && _active.isEmpty) {
+          await _breathe();
+        } else {
+          await Future<void>.delayed(Duration.zero);
+        }
       }
       if (epoch == _epoch) await _flush();
     } catch (_) {

@@ -11,7 +11,7 @@ part 'catalog.dart';
 part 'gallery_sync.dart';
 
 const device = MethodChannel('sift/device');
-String bytes(int size) {
+String bytes(int size, [int digits = 1]) {
   if (size <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   var v = size.toDouble();
@@ -20,7 +20,7 @@ String bytes(int size) {
     v /= 1000;
     unit++;
   }
-  return '${v.toStringAsFixed(unit == 0 || v >= 100 ? 0 : 1)} ${units[unit]}';
+  return '${v.toStringAsFixed(unit == 0 || v >= 100 && digits == 1 ? 0 : digits)} ${units[unit]}';
 }
 
 String clock(int seconds) =>

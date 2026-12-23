@@ -8,6 +8,7 @@ import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'design.dart';
 import 'gallery.dart';
+import 'library.dart' show tally;
 import 'store.dart';
 import 'thumbnail_cache.dart';
 
@@ -139,7 +140,7 @@ class SettingsPage extends ConsumerWidget {
       bottom: false,
       child: ListView(
         key: const PageStorageKey('settings'),
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: EdgeInsets.only(bottom: context.navClearance),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
@@ -185,6 +186,16 @@ class SettingsPage extends ConsumerWidget {
                 note: s.flag('reverse')
                     ? 'Left keeps · Right marks for deletion'
                     : 'Left marks for deletion · Right keeps',
+              ),
+              option<String>(
+                'sensitivity',
+                'Swipe sensitivity',
+                {
+                  'relaxed': 'Relaxed',
+                  'balanced': 'Balanced',
+                  'sensitive': 'Sensitive',
+                },
+                s.prefs['sensitivity'] ?? 'balanced',
               ),
             ]),
           ),
@@ -242,6 +253,23 @@ class SettingsPage extends ConsumerWidget {
                     await s.refresh();
                   },
                 ),
+              ListTile(
+                title: const Text('Protected albums'),
+                subtitle: Text(
+                  s.protectedAlbums.isEmpty
+                      ? 'Keep albums out of cleanup'
+                      : tally(s.protectedAlbums.length, 'album'),
+                ),
+                trailing: const Icon(LucideIcons.chevronRight),
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  useRootNavigator: true,
+                  useSafeArea: true,
+                  isScrollControlled: true,
+                  sheetAnimationStyle: context.transition,
+                  builder: (_) => const ProtectedAlbums(),
+                ),
+              ),
               ListTile(
                 title: const Text('Clear cache'),
                 subtitle: const Text('Previews and smart scan results'),
@@ -315,6 +343,92 @@ class SettingsPage extends ConsumerWidget {
             ]),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class ProtectedAlbums extends ConsumerStatefulWidget {
+  const ProtectedAlbums({super.key});
+  @override
+  ConsumerState<ProtectedAlbums> createState() => _ProtectedAlbumsState();
+}
+
+class _ProtectedAlbumsState extends ConsumerState<ProtectedAlbums> {
+  final saving = <String>{};
+  late final loaded = ref.read(siftProvider).loadAlbums();
+
+  Future<void> change(Sift s, AssetPathEntity album, bool on) async {
+    setState(() => saving.add(album.id));
+    try {
+      await s.protect(album, on);
+    } catch (_) {
+      if (mounted) say(context, 'This album is unavailable.');
+    } finally {
+      if (mounted) setState(() => saving.remove(album.id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(siftProvider);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .75,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: gutter,
+              child: Text('Protected albums', style: style(21, 700)),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+              child: Text(
+                'Left out of sessions and cleanup suggestions. Still in your Library.',
+                style: style(13, 470, context.ink.muted),
+              ),
+            ),
+            Flexible(
+              child: FutureBuilder(
+                future: loaded,
+                builder: (context, snap) => s.albums.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          snap.hasError
+                              ? 'Could not load albums.'
+                              : snap.connectionState == ConnectionState.done
+                              ? 'No albums found.'
+                              : 'Loading albums…',
+                        ),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: s.albums.length,
+                        itemBuilder: (context, i) {
+                          final album = s.albums[i];
+                          final on = s.protectedAlbums.contains(album.id);
+                          return SwitchListTile(
+                            secondary: Icon(
+                              on ? LucideIcons.lock : LucideIcons.folder,
+                              color: on ? context.ink.lime : null,
+                            ),
+                            title: Text(album.name),
+                            value: on,
+                            onChanged: saving.contains(album.id)
+                                ? null
+                                : (v) => change(s, album, v),
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

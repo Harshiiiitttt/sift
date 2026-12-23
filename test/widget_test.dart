@@ -207,4 +207,28 @@ void main() {
     expect(tab, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('a tap held while the pill lands stays on its own tab', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    Widget bar(int index) => MaterialApp(
+      theme: InkSet.dark.theme(),
+      home: Scaffold(
+        bottomNavigationBar: SiftNav(index: index, select: taps.add),
+      ),
+    );
+    await tester.pumpWidget(bar(0));
+    await tester.pumpWidget(bar(1));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('trail')), findsOneWidget);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('Library')),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey('trail')), findsNothing);
+    await gesture.up();
+    await tester.pump();
+    expect(taps, [2]);
+  });
 }

@@ -1,6 +1,74 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'design.dart';
+
+// Softens content scrolling behind the bar. A mask cannot fade a backdrop
+// blur, so bands of growing strength build up to it.
+class NavBackdrop extends StatelessWidget {
+  const NavBackdrop({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final bg = context.ink.bg;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: 0,
+          right: 0,
+          top: -28,
+          bottom: 0,
+          child: IgnorePointer(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final (flex, sigma) in const [
+                      (2, 2.0),
+                      (2, 5.0),
+                      (2, 9.0),
+                      (6, 14.0),
+                    ])
+                      Expanded(
+                        flex: flex,
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: sigma,
+                              sigmaY: sigma,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        bg.withValues(alpha: 0),
+                        bg.withValues(alpha: .38),
+                        bg.withValues(alpha: .82),
+                      ],
+                      stops: const [0, .45, 1],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
 
 class SiftNav extends StatefulWidget {
   const SiftNav({super.key, required this.index, required this.select});
@@ -80,43 +148,64 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                   final t = motion.value;
                   final x = center(t);
                   final stretch = math.sin(math.pi * (t * 1.55).clamp(0, 1));
-                  Widget pill(double at, double width, double h, Color color) =>
-                      Positioned(
-                        left: ((at + .5) * slot - width * .5).clamp(
-                          0,
-                          box.maxWidth - width,
-                        ),
-                        top: (height - h) / 2,
-                        width: width,
-                        height: h,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: color,
-                            borderRadius: BorderRadius.circular(height),
-                          ),
-                        ),
-                      );
+                  Widget pill(
+                    String id,
+                    double at,
+                    double width,
+                    double h,
+                    Color color,
+                  ) => Positioned(
+                    key: ValueKey(id),
+                    left: ((at + .5) * slot - width * .5).clamp(
+                      0,
+                      box.maxWidth - width,
+                    ),
+                    top: (height - h) / 2,
+                    width: width,
+                    height: h,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(height),
+                      ),
+                    ),
+                  );
+                  // Keep decoration out of the tab list, and key every child:
+                  // a held tap must never be handed to a neighbouring tab.
                   return Stack(
                     children: [
-                      if (t < 1)
-                        pill(
-                          from +
-                              (to - from) * Curves.easeInOutCubic.transform(t),
-                          slot,
-                          height * .96,
-                          colors.muted.withValues(alpha: .14),
+                      Positioned.fill(
+                        key: const ValueKey('decoration'),
+                        child: IgnorePointer(
+                          child: Stack(
+                            children: [
+                              if (t < 1)
+                                pill(
+                                  'trail',
+                                  from +
+                                      (to - from) *
+                                          Curves.easeInOutCubic.transform(t),
+                                  slot,
+                                  height * .96,
+                                  colors.muted.withValues(alpha: .14),
+                                ),
+                              pill(
+                                'pill',
+                                x,
+                                slot *
+                                    (.98 +
+                                        .34 * stretch -
+                                        .045 * math.sin(t * math.pi * 3)),
+                                height * (1 - .16 * stretch),
+                                colors.lime,
+                              ),
+                            ],
+                          ),
                         ),
-                      pill(
-                        x,
-                        slot *
-                            (.98 +
-                                .34 * stretch -
-                                .045 * math.sin(t * math.pi * 3)),
-                        height * (1 - .16 * stretch),
-                        colors.lime,
                       ),
                       for (int i = 0; i < 4; i++)
                         Positioned(
+                          key: ValueKey('tab-$i'),
                           left: i * slot,
                           top: 0,
                           width: slot,
@@ -138,6 +227,7 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                 button: true,
                                 selected: i == widget.index,
                                 label: tabs[i],
+                                onTap: () => widget.select(i),
                                 excludeSemantics: true,
                                 child: GestureDetector(
                                   behavior: HitTestBehavior.opaque,
@@ -154,7 +244,7 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                             painter: _TabGlyph(
                                               i,
                                               color,
-                                              i == widget.index,
+                                              proximity,
                                             ),
                                           ),
                                         ),
@@ -187,11 +277,12 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
 }
 
 class _TabGlyph extends CustomPainter {
-  const _TabGlyph(this.index, this.color, this.selected);
+  const _TabGlyph(this.index, this.color, this.fill);
 
   final int index;
   final Color color;
-  final bool selected;
+  // 0 is the idle outline and 1 the solid active shape.
+  final double fill;
 
   // Cache both silhouettes so the pill animation only updates the paint.
   static final _home = Path()
@@ -280,31 +371,33 @@ class _TabGlyph extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 24);
-    final paint = Paint()
+    final solid = Paint()..color = color.withValues(alpha: color.a * fill);
+    final stroke = Paint()
       ..color = color
-      ..style = selected ? PaintingStyle.fill : PaintingStyle.stroke
-      ..strokeWidth = 2.1
+      ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
+    void shape(Path outline, Path body, double width) {
+      if (fill > 0) canvas.drawPath(body, solid);
+      if (fill < 1) {
+        canvas.drawPath(outline, stroke..strokeWidth = width * (1 - fill));
+      }
+    }
+
     switch (index) {
       case 0:
-        canvas.drawPath(_home, paint);
+        shape(_home, _home, 2.1);
       case 1:
-        canvas.drawPath(_layer, paint);
-        canvas.drawPath(
-          _edges,
-          paint
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = selected ? 2.6 : 2.1,
-        );
+        shape(_layer, _layer, 2.1);
+        canvas.drawPath(_edges, stroke..strokeWidth = 2.1 + .5 * fill);
       case 2:
-        canvas.drawPath(selected ? _filledTiles : _outlinedTiles, paint);
+        shape(_outlinedTiles, _filledTiles, 2.1);
       case 3:
-        canvas.drawPath(_gear, paint..strokeWidth = 1.9);
+        shape(_gear, _gear, 1.9);
     }
   }
 
   @override
   bool shouldRepaint(_TabGlyph old) =>
-      old.index != index || old.color != color || old.selected != selected;
+      old.index != index || old.color != color || old.fill != fill;
 }

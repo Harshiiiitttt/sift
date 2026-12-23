@@ -10,17 +10,18 @@ Decision? direction(
   Offset distance,
   Offset velocity,
   double width,
-  bool reverse,
-) {
+  bool reverse, [
+  double ratio = .28,
+]) {
   final fling =
-      velocity.distance > 800 &&
+      velocity.distance > 800 * ratio / .28 &&
       distance.distance > 16 &&
       velocity.dx * distance.dx + velocity.dy * distance.dy > 0;
   final projected = distance + (fling ? velocity * .13 : Offset.zero);
   if (projected.dy.abs() > projected.dx.abs()) {
-    return projected.dy < -width * .28 ? Decision.star : null;
+    return projected.dy < -width * ratio ? Decision.star : null;
   }
-  if (projected.dx.abs() < width * .28) return null;
+  if (projected.dx.abs() < width * ratio) return null;
   return (projected.dx > 0) != reverse ? Decision.keep : Decision.trash;
 }
 
@@ -34,6 +35,9 @@ class Deck extends StatefulWidget {
     this.undo,
     this.reverse = false,
     this.haptics = true,
+    this.ratio = .28,
+    this.focus = false,
+    this.progress,
   });
   final List<Widget> cards;
   final Future<void> Function(Decision decision) commit;
@@ -41,6 +45,12 @@ class Deck extends StatefulWidget {
   final VoidCallback? open;
   final String caption;
   final bool reverse, haptics;
+  // Share of the card's width that commits a swipe.
+  final double ratio;
+  // Leaves only the photo, Delete and Keep.
+  final bool focus;
+  // Receives the distance to a commit, from 0 to 1, as the card moves.
+  final ValueNotifier<double>? progress;
   @override
   State<Deck> createState() => _DeckState();
 }
@@ -66,7 +76,21 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     motion = AnimationController.unbounded(vsync: this);
   }
 
-  Offset offset = Offset.zero;
+  Offset _offset = Offset.zero;
+  Offset get offset => _offset;
+  set offset(Offset value) {
+    _offset = value;
+    final distance = math.max(value.dx.abs(), -value.dy);
+    final share = (distance / (width * widget.ratio)).clamp(0.0, 1.0);
+    // Once released to commit, the bar must not step back.
+    widget.progress?.value = committing && !returning
+        ? math.max(share, widget.progress!.value)
+        : share;
+    dim.value = dragging || rebounding ? share : 0;
+  }
+
+  final dim = ValueNotifier<double>(0);
+  bool returning = false;
   bool committing = false;
   bool rebounding = false;
   Offset pull = Offset.zero;
@@ -98,6 +122,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
   };
   @override
   void dispose() {
+    dim.dispose();
     favouritePull.dispose();
     motion.dispose();
     super.dispose();
@@ -107,6 +132,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     Offset end, {
     bool spring = false,
     Offset velocity = Offset.zero,
+    Duration? duration,
   }) async {
     final start = offset;
     final delta = end - start;
@@ -154,13 +180,17 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         await motion
             .animateTo(
               1,
-              duration: Duration(
-                milliseconds: (285 - velocity.distance / 16).round().clamp(
-                  155,
-                  285,
-                ),
-              ),
-              curve: const Cubic(.34, .05, .54, .98),
+              duration:
+                  duration ??
+                  Duration(
+                    milliseconds: (285 - velocity.distance / 16).round().clamp(
+                      155,
+                      285,
+                    ),
+                  ),
+              curve: duration == null
+                  ? const Cubic(.34, .05, .54, .98)
+                  : Curves.easeOutCubic,
             )
             .orCancel;
       }
@@ -169,14 +199,17 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     }
   }
 
-  double upwardPull(Offset drag) =>
-      drag.dy < -drag.dx.abs() ? (-drag.dy / (width * .28)).clamp(0.0, 1.0) : 0;
+  double upwardPull(Offset drag) => drag.dy < -drag.dx.abs()
+      ? (-drag.dy / (width * widget.ratio)).clamp(0.0, 1.0)
+      : 0;
 
   Offset resisted(Offset raw) {
     final distance = math.max(raw.dx.abs(), raw.dy.abs());
     // Blend in downward resistance across diagonals without a sudden jump.
     final free =
-        width * .28 * (raw.dy > raw.dx.abs() ? raw.dx.abs() / raw.dy : 1.0);
+        width *
+        widget.ratio *
+        (raw.dy > raw.dx.abs() ? raw.dx.abs() / raw.dy : 1.0);
     if (distance <= free || context.still) return raw;
     final excess = distance - free;
     return raw * ((free + excess / (1 + excess / (width * .65))) / distance);
@@ -276,6 +309,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       if (mounted) {
         say(context, 'Could not save. Try again.');
         fill = flight = stackAdvance = 0;
+        returning = true;
         await move(Offset.zero, spring: true);
       }
     } finally {
@@ -283,8 +317,8 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         favouritePull.value = 0;
         setState(() {
           fill = flight = stackAdvance = 0;
+          committing = returning = false;
           offset = Offset.zero;
-          committing = false;
         });
       }
     }
@@ -297,26 +331,27 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       await widget.undo!();
       if (!mounted) return;
       if (widget.haptics) HapticFeedback.selectionClick();
+      returning = true;
       offset = Offset(-width * .65, 0);
-      await move(Offset.zero, spring: true);
+      await move(Offset.zero, duration: Motion.undo);
     } on TickerCanceled {
       return;
     } catch (_) {
       if (mounted) say(context, 'Could not undo this action.');
     } finally {
-      if (mounted) setState(() => committing = false);
+      if (mounted) setState(() => committing = returning = false);
     }
   }
 
   Widget action(Decision? d, [double heart = 0]) {
     final color = d == null ? context.ink.text : tint(d);
     final secondary = d == null || d == Decision.star;
-    final size = secondary ? 50.0 : 60.0;
+    final size = secondary ? 48.0 : 66.0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          height: 62,
+          height: 68,
           child: Center(
             child: Transform.scale(
               scale: context.still ? 1 : 1 + .14 * heart,
@@ -330,8 +365,10 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                 style: IconButton.styleFrom(
                   backgroundColor: switch (d) {
                     null => context.ink.surface,
-                    Decision.keep => context.ink.leaf,
-                    Decision.trash => context.ink.blush,
+                    Decision.keep || Decision.trash => Color.alphaBlend(
+                      color.withValues(alpha: .17),
+                      context.ink.surface,
+                    ),
                     Decision.star => color.withValues(alpha: .12),
                   },
                   foregroundColor: color,
@@ -339,8 +376,8 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                   side: BorderSide(
                     color: d == null
                         ? context.ink.line
-                        : color.withValues(alpha: secondary ? 0.4 : .9),
-                    width: secondary ? 1 : 1.6,
+                        : color.withValues(alpha: secondary ? .4 : 1),
+                    width: secondary ? 1 : 2.2,
                   ),
                 ),
                 icon: d == Decision.star
@@ -349,7 +386,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                         children: [
                           Icon(
                             LucideIcons.heart,
-                            size: 22,
+                            size: 21,
                             color: color.withValues(alpha: 1 - heart),
                           ),
                           Icon(
@@ -361,7 +398,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                       )
                     : Icon(
                         d == null ? LucideIcons.undo2 : icon(d),
-                        size: secondary ? 22 : 27,
+                        size: secondary ? 21 : 29,
                       ),
               ),
             ),
@@ -391,12 +428,18 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         ? Decision.star
         : offset.distance < 12 || rebounding
         ? null
-        : direction(offset * 12, Offset.zero, width, widget.reverse);
+        : direction(
+            offset * 12,
+            Offset.zero,
+            width,
+            widget.reverse,
+            widget.ratio,
+          );
     final progress = fill > 0
         ? stackAdvance
         : (offset.distance / (width * .92)).clamp(0.0, 1.0);
     final caption = SizedBox(
-      height: 34,
+      height: 28,
       child: Center(
         child: AnimatedSwitcher(
           duration: Duration(milliseconds: context.still ? 0 : 120),
@@ -438,94 +481,146 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         if (widget.open == null) caption,
         Expanded(
           child: LayoutBuilder(
-            builder: (context, box) {
-              width = math.min(
-                430,
-                math.min(box.maxWidth * .785, box.maxHeight * .66),
-              );
-              final h = math.min(width * 1.41, box.maxHeight * .89);
-              return Center(
-                child: Semantics(
-                  label:
-                      'Swipe left to ${label(left).toLowerCase()}, right to ${label(right).toLowerCase()}, up to favourite.',
-                  button: widget.open != null,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: committing ? null : widget.open,
-                    onPanDown: (_) {
-                      if (rebounding) grab();
-                    },
-                    onPanStart: (_) => grab(),
-                    onPanUpdate: (e) {
-                      if (!dragging || committing) return;
-                      pull += e.delta;
-                      setState(() => offset = resisted(pull));
-                      favouritePull.value = upwardPull(pull);
-                      final reached =
-                          direction(
-                            offset,
-                            Offset.zero,
-                            width,
-                            widget.reverse,
-                          ) ==
-                          Decision.star;
-                      if (reached && !favouriteThreshold && widget.haptics) {
-                        HapticFeedback.selectionClick();
-                      }
-                      favouriteThreshold = reached;
-                    },
-                    onPanCancel: () {
-                      if (dragging) complete(null);
-                    },
-                    onPanEnd: (e) {
-                      if (dragging) {
-                        final v = e.velocity.pixelsPerSecond;
-                        complete(direction(pull, v, width, widget.reverse), v);
-                      }
-                    },
-                    child: SizedBox(
-                      width: width,
-                      height: h,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        fit: StackFit.expand,
-                        children: [
-                          for (int i = widget.cards.length - 1; i >= 0; i--)
-                            _card(i, progress, hint),
-                        ],
+            builder: (context, box) => TweenAnimationBuilder<double>(
+              tween: Tween(end: widget.focus ? 1 : 0),
+              duration: context.time(Motion.filter),
+              curve: Curves.easeOutCubic,
+              builder: (context, zoom, _) {
+                width = math.min(
+                  465 + 55 * zoom,
+                  math.min(
+                    box.maxWidth * (.86 + .06 * zoom),
+                    box.maxHeight * .73,
+                  ),
+                );
+                final h = math.min(width * 1.42, box.maxHeight * .95);
+                return Center(
+                  child: Semantics(
+                    label:
+                        'Swipe left to ${label(left).toLowerCase()}, right to ${label(right).toLowerCase()}, up to favourite.',
+                    button: widget.open != null,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: committing ? null : widget.open,
+                      onPanDown: (_) {
+                        if (rebounding) grab();
+                      },
+                      onPanStart: (_) => grab(),
+                      onPanUpdate: (e) {
+                        if (!dragging || committing) return;
+                        pull += e.delta;
+                        setState(() => offset = resisted(pull));
+                        favouritePull.value = upwardPull(pull);
+                        final reached =
+                            direction(
+                              offset,
+                              Offset.zero,
+                              width,
+                              widget.reverse,
+                              widget.ratio,
+                            ) ==
+                            Decision.star;
+                        if (reached && !favouriteThreshold && widget.haptics) {
+                          HapticFeedback.selectionClick();
+                        }
+                        favouriteThreshold = reached;
+                      },
+                      onPanCancel: () {
+                        if (dragging) complete(null);
+                      },
+                      onPanEnd: (e) {
+                        if (dragging) {
+                          final v = e.velocity.pixelsPerSecond;
+                          complete(
+                            direction(
+                              pull,
+                              v,
+                              width,
+                              widget.reverse,
+                              widget.ratio,
+                            ),
+                            v,
+                          );
+                        }
+                      },
+                      child: SizedBox(
+                        width: width,
+                        height: h,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          fit: StackFit.expand,
+                          children: [
+                            for (int i = widget.cards.length - 1; i >= 0; i--)
+                              _card(i, progress, hint),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
-        const SizedBox(height: 8),
-        if (widget.open != null) caption,
-        controls,
-        gap,
+        const SizedBox(height: 4),
+        if (widget.open != null) Reveal(visible: !widget.focus, child: caption),
+        ValueListenableBuilder<double>(
+          valueListenable: dim,
+          child: controls,
+          builder: (context, value, child) => AnimatedOpacity(
+            opacity: 1 - .65 * value,
+            duration: context.time(Motion.press),
+            child: child,
+          ),
+        ),
+        const SizedBox(height: 10),
       ],
     );
   }
 
   Widget _controls() => ConstrainedBox(
     constraints: const BoxConstraints(maxWidth: 390),
-    child: Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        Expanded(child: action(null)),
-        Expanded(child: action(left)),
-        Expanded(
-          child: ValueListenableBuilder<double>(
-            valueListenable: favouritePull,
-            builder: (_, value, _) => action(Decision.star, value),
-          ),
-        ),
-        Expanded(child: action(right)),
-      ],
+    // Focus mode gives the hidden buttons' room to Delete and Keep.
+    child: TweenAnimationBuilder<double>(
+      tween: Tween(end: widget.focus ? 0 : 1),
+      duration: context.time(Motion.filter),
+      curve: Curves.easeOutCubic,
+      builder: (context, share, _) {
+        final flex = math.max(1, (share * 1000).round());
+        return Row(
+          children: [
+            Expanded(flex: flex, child: _extra(action(null))),
+            Expanded(flex: 1000, child: action(left)),
+            Expanded(
+              flex: flex,
+              child: ValueListenableBuilder<double>(
+                valueListenable: favouritePull,
+                builder: (_, value, _) => _extra(action(Decision.star, value)),
+              ),
+            ),
+            Expanded(flex: 1000, child: action(right)),
+          ],
+        );
+      },
     ),
   );
+
+  Widget _extra(Widget child) => IgnorePointer(
+    ignoring: widget.focus,
+    child: ExcludeSemantics(
+      excluding: widget.focus,
+      child: AnimatedOpacity(
+        opacity: widget.focus ? 0 : 1,
+        duration: context.time(Motion.filter),
+        child: child,
+      ),
+    ),
+  );
+
+  // Cards behind lean to opposite sides: one step left, then two to the right.
+  // Interpolating by depth keeps each card in place as it moves up the stack.
+  static double _fan(double depth) =>
+      depth <= 1 ? -depth : -1 + (depth - 1) * 3;
 
   Widget _card(int i, double progress, Decision? hint) {
     final depth = i == 0 ? 0.0 : i - progress;
@@ -540,7 +635,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
     final axis = rebounding ? reboundStart : drag;
     final horizontal = axis.dx.abs() >= axis.dy.abs();
     final reversed = axis.dx * drag.dx + axis.dy * drag.dy < 0;
-    final strain = (drag.distance / (width * .28)).clamp(0.0, 1.0);
+    final strain = (drag.distance / (width * widget.ratio)).clamp(0.0, 1.0);
     final stretch = (dragging || rebounding || saving)
         ? motionScale * strain * (reversed ? -.035 : .035) * (1 - fill)
         : 0.0;
@@ -553,7 +648,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
         : lift;
     final matrix = Matrix4.identity()
       ..setEntry(3, 2, .00135 * motionScale)
-      ..rotateZ(depth * .078 + ratio * .14 * motionScale)
+      ..rotateZ(_fan(depth) * .058 + ratio * .14 * motionScale)
       ..rotateY(-ratio * .36 * motionScale)
       ..scaleByDouble(
         scale * (1 + (horizontal ? stretch : -stretch * .6)),
@@ -563,7 +658,7 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
       );
     return Transform.translate(
       key: ValueKey(widget.cards[i].key ?? i),
-      offset: drag,
+      offset: drag.translate(_fan(depth) * 12, 0),
       child: Opacity(
         opacity: saving ? 1 - flight : 1,
         child: Transform(
@@ -625,8 +720,8 @@ class _DeckState extends State<Deck> with SingleTickerProviderStateMixin {
                       right: 0,
                       child: Center(
                         child: AnimatedSwitcher(
-                          duration: context.motion,
-                          reverseDuration: const Duration(milliseconds: 110),
+                          duration: context.time(Motion.badge),
+                          reverseDuration: context.time(Motion.press),
                           transitionBuilder: _badgeTransition,
                           child: favouriteThreshold
                               ? CircleAvatar(

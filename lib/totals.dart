@@ -13,7 +13,7 @@ class MediaTotals {
     } else {
       photos += delta;
     }
-    size += m.size;
+    size += m.size * delta;
     if (m.size <= 0) unknown += delta;
   }
 

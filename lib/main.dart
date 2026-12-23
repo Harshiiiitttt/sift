@@ -68,10 +68,13 @@ class _AppState extends ConsumerState<App> {
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute.indexedStack(
         builder: (_, s, shell) => Scaffold(
+          extendBody: true,
           body: shell,
-          bottomNavigationBar: SiftNav(
-            index: shell.currentIndex,
-            select: (index) => shell.goBranch(index),
+          bottomNavigationBar: NavBackdrop(
+            child: SiftNav(
+              index: shell.currentIndex,
+              select: (index) => shell.goBranch(index),
+            ),
           ),
         ),
         branches: [
@@ -171,7 +174,11 @@ class _AppState extends ConsumerState<App> {
         data: MediaQuery.of(context).copyWith(
           disableAnimations: reduced || MediaQuery.disableAnimationsOf(context),
         ),
-        child: child!,
+        // Screens without an app bar also need readable status icons.
+        child: AnnotatedRegion<SystemUiOverlayStyle>(
+          value: context.ink.overlay,
+          child: child!,
+        ),
       ),
     );
   }

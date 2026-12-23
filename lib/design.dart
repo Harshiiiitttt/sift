@@ -48,6 +48,15 @@ class InkSet {
   Color get dangerLine =>
       this == dark ? coral.withValues(alpha: .27) : const Color(0xfff5caca);
   InkSet get onMedia => dark;
+  SystemUiOverlayStyle get overlay =>
+      (this == dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+          .copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: bg,
+            systemNavigationBarIconBrightness: this == dark
+                ? Brightness.light
+                : Brightness.dark,
+          );
   Color get scrim => Colors.black.withValues(alpha: .64);
   List<BoxShadow>? get shadow => this == light
       ? const [
@@ -107,9 +116,7 @@ class InkSet {
         leadingWidth: 68,
         actionsPadding: const EdgeInsets.only(right: 10),
         titleTextStyle: style(17, 700, text),
-        systemOverlayStyle: this == dark
-            ? SystemUiOverlayStyle.light
-            : SystemUiOverlayStyle.dark,
+        systemOverlayStyle: overlay,
       ),
       listTileTheme: ListTileThemeData(
         iconColor: muted,
@@ -146,16 +153,35 @@ class InkSet {
   }
 }
 
+// Every animation takes its length from here. Read them through context.time,
+// which returns zero while Reduce Motion is on.
+abstract final class Motion {
+  static const press = Duration(milliseconds: 100);
+  static const badge = Duration(milliseconds: 210);
+  static const filter = Duration(milliseconds: 200);
+  static const photoExpand = Duration(milliseconds: 310);
+  static const sheet = Duration(milliseconds: 280);
+  static const undo = Duration(milliseconds: 360);
+  static const progress = Duration(milliseconds: 420);
+  static const storage = Duration(milliseconds: 750);
+}
+
 extension Design on BuildContext {
   InkSet get ink =>
       Theme.of(this).brightness == Brightness.dark ? InkSet.dark : InkSet.light;
-  Duration get motion =>
-      still ? Duration.zero : const Duration(milliseconds: 210);
+  Duration time(Duration length) => still ? Duration.zero : length;
+
+  // Room for scrolling content to end above the floating navigation bar.
+  // Inside the shell, padding already includes the bar but viewPadding doesn't.
+  double get navClearance => math.max(
+    104 + MediaQuery.viewPaddingOf(this).bottom,
+    MediaQuery.paddingOf(this).bottom + 14,
+  );
   AnimationStyle get transition => still
       ? AnimationStyle.noAnimation
       : AnimationStyle(
-          duration: motion,
-          reverseDuration: const Duration(milliseconds: 160),
+          duration: Motion.sheet,
+          reverseDuration: Motion.filter,
           curve: Curves.easeOutCubic,
         );
   bool get still => MediaQuery.disableAnimationsOf(this);
@@ -243,15 +269,19 @@ class MainButton extends StatelessWidget {
     super.key,
     this.icon,
     this.danger = false,
+    this.count,
   });
   final String label;
   final IconData? icon;
   final VoidCallback? onTap;
   final bool danger;
+  // Shown after the label in parentheses, and rolls when it changes.
+  final int? count;
   @override
   Widget build(BuildContext context) => SizedBox(
     width: double.infinity,
     child: Press(
+      enabled: onTap != null,
       child: FilledButton.icon(
         onPressed: onTap,
         style: danger
@@ -276,8 +306,9 @@ class MainButton extends StatelessWidget {
                 size: 20,
                 color: onTap == null ? null : context.ink.contrast,
               ),
-        label: Text(
-          label,
+        label: Roll(
+          count ?? 0,
+          (n) => count == null ? label : '$label ($n)',
           textAlign: TextAlign.center,
           style: TextStyle(color: onTap == null ? null : context.ink.contrast),
         ),
@@ -329,8 +360,9 @@ void say(BuildContext context, String message) {
 }
 
 class Press extends StatefulWidget {
-  const Press({super.key, required this.child});
+  const Press({super.key, required this.child, this.enabled = true});
   final Widget child;
+  final bool enabled;
   @override
   State<Press> createState() => _PressState();
 }
@@ -350,11 +382,43 @@ class _PressState extends State<Press> {
       if (e.delta.distance > 3) change(false);
     },
     child: AnimatedScale(
-      scale: down && !context.still ? 0.977 : 1,
-      duration: context.still
-          ? Duration.zero
-          : const Duration(milliseconds: 110),
+      scale: down && widget.enabled && !context.still ? .97 : 1,
+      duration: context.time(Motion.press),
       child: widget.child,
+    ),
+  );
+}
+
+// Numbers count to their new value in fixed-width digits. With [intro], they
+// also count up from zero when first shown.
+class Roll extends StatelessWidget {
+  const Roll(
+    this.value,
+    this.format, {
+    super.key,
+    this.style,
+    this.textAlign,
+    this.intro = false,
+    this.duration = Motion.progress,
+  });
+  final int value;
+  final String Function(int value) format;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+  final bool intro;
+  final Duration duration;
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: intro ? 0 : null, end: value.toDouble()),
+    duration: context.time(duration),
+    curve: Curves.easeOutCubic,
+    builder: (context, v, _) => Text(
+      format(v.round()),
+      semanticsLabel: format(value),
+      textAlign: textAlign,
+      style: (style ?? const TextStyle()).copyWith(
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
     ),
   );
 }
@@ -540,15 +604,85 @@ class Pill extends StatelessWidget {
   }
 }
 
+// Collapses its child's height and opacity together.
+class Reveal extends StatelessWidget {
+  const Reveal({super.key, required this.visible, required this.child});
+  final bool visible;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(end: visible ? 1 : 0),
+    duration: context.time(Motion.filter),
+    curve: Curves.easeOutCubic,
+    child: child,
+    builder: (_, v, child) => v == 0
+        ? const SizedBox.shrink()
+        : ClipRect(
+            child: Align(
+              alignment: Alignment.topCenter,
+              heightFactor: v,
+              child: Opacity(opacity: v, child: child),
+            ),
+          ),
+  );
+}
+
+class FilterPill extends StatelessWidget {
+  const FilterPill(
+    this.label, {
+    super.key,
+    required this.selected,
+    required this.onTap,
+  });
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: context.time(Motion.filter),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(color: selected ? c.lime : c.line),
+            ),
+            color: selected ? c.lime : c.surface,
+          ),
+          child: Text(
+            label,
+            style: style(13, 550, selected ? c.contrast : c.text),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class Meter extends StatelessWidget {
-  const Meter(this.value, {super.key, this.ring = false, this.thickness = 8});
+  const Meter(
+    this.value, {
+    super.key,
+    this.ring = false,
+    this.thickness = 8,
+    this.live = false,
+  });
   final double value;
   final bool ring;
   final double thickness;
+  // Follows a finger or another animation, without easing of its own.
+  final bool live;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(end: value.clamp(0, 1)),
-    duration: context.motion,
+    duration: live ? Duration.zero : context.time(Motion.progress),
     curve: Curves.easeOutCubic,
     builder: (context, v, _) => ring
         ? CircularProgressIndicator(
@@ -571,10 +705,25 @@ Future<bool> confirm(
   String details,
   String action, {
   String? savings,
-}) => showDialog<bool>(
+}) => showGeneralDialog<bool>(
   context: context,
-  animationStyle: context.transition,
-  builder: (c) => Dialog(
+  barrierDismissible: true,
+  barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+  transitionDuration: Duration(milliseconds: context.still ? 0 : 220),
+  transitionBuilder: (c, animation, _, child) => FadeTransition(
+    opacity: animation,
+    child: Transform.scale(
+      scale:
+          .92 +
+          .08 *
+              (animation.status == AnimationStatus.reverse
+                      ? Curves.easeInCubic
+                      : Curves.easeOutBack)
+                  .transform(animation.value),
+      child: child,
+    ),
+  ),
+  pageBuilder: (c, _, _) => Dialog(
     insetPadding: const EdgeInsets.all(20),
     backgroundColor: Colors.transparent,
     child: Panel(
@@ -642,6 +791,8 @@ Future<T?> choose<T>(
   T? current,
 }) => showModalBottomSheet<T>(
   context: context,
+  // Above the shell, so the floating navigation bar cannot cover choices.
+  useRootNavigator: true,
   useSafeArea: true,
   sheetAnimationStyle: context.transition,
   builder: (c) => SafeArea(

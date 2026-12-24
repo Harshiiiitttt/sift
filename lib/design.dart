@@ -50,8 +50,8 @@ class InkSet {
       this == dark ? coral.withValues(alpha: .27) : const Color(0xfff5caca);
   // Filled destructive button. Light coral is too pale behind white text.
   Color get danger => this == dark ? coral : const Color(0xffc93636);
-  // Laid over cards waiting in the deck, so they recede into the page.
-  Color get veil => bg.withValues(alpha: this == dark ? .58 : .56);
+  // The raised part of a recessed control.
+  Color get raised => this == dark ? const Color(0xff383838) : surface;
   // Flat recessed surfaces: tiles, search and quiet buttons.
   Color get well =>
       this == dark ? const Color(0xff181818) : const Color(0xffeceee8);
@@ -646,11 +646,14 @@ class SplitBar extends StatelessWidget {
     this.colors, {
     super.key,
     this.height = 5,
+    this.reveal = 1,
     required this.label,
   });
   final Shares shares;
   final (Color, Color, Color) colors;
   final double height;
+  // How much of it has swept in from the left.
+  final double reveal;
   final String label;
   @override
   Widget build(BuildContext context) => Semantics(
@@ -661,17 +664,18 @@ class SplitBar extends StatelessWidget {
       curve: Curves.easeOutCubic,
       builder: (context, v, _) => CustomPaint(
         size: Size(double.infinity, height),
-        painter: _SplitPainter(v, colors, context.ink.line),
+        painter: _SplitPainter(v, colors, context.ink.line, reveal),
       ),
     ),
   );
 }
 
 class _SplitPainter extends CustomPainter {
-  const _SplitPainter(this.shares, this.colors, this.track);
+  const _SplitPainter(this.shares, this.colors, this.track, this.reveal);
   final Shares shares;
   final (Color, Color, Color) colors;
   final Color track;
+  final double reveal;
   @override
   void paint(Canvas canvas, Size size) {
     void bar(double x, double width, Color color) => canvas.drawRRect(
@@ -687,6 +691,10 @@ class _SplitPainter extends CustomPainter {
       (shares.$3, colors.$3),
     ].where((e) => e.$1 > 0).toList();
     if (parts.isEmpty) return bar(0, size.width, track);
+    if (reveal < 1) {
+      bar(0, size.width, track);
+      canvas.clipRect(Rect.fromLTWH(0, 0, size.width * reveal, size.height));
+    }
     final sum = parts.fold(0.0, (n, e) => n + e.$1);
     // Each part is at least a dot, and the rest is divided by share.
     final free =
@@ -701,7 +709,127 @@ class _SplitPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SplitPainter old) =>
-      old.shares != shares || old.colors != colors || old.track != track;
+      old.shares != shares ||
+      old.colors != colors ||
+      old.track != track ||
+      old.reveal != reveal;
+}
+
+// Choices in a recessed capsule, with a raised one sliding between them. The
+// slide is the only answer to a tap.
+class SlideSwitch extends StatelessWidget {
+  const SlideSwitch(
+    this.labels,
+    this.index,
+    this.select, {
+    super.key,
+    this.icons,
+    this.height = 38,
+    this.size = 13.5,
+    this.track,
+    this.hint,
+  });
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> select;
+  final List<Widget>? icons;
+  // As drawn. The target is never less than 44 high.
+  final double height, size;
+  final Color? track;
+  // What tapping the chosen one again does, for screen readers.
+  final String? hint;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final time = context.time(const Duration(milliseconds: 220));
+    final tall = math.max(44.0, height);
+    return SizedBox(
+      height: tall,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: (tall - height) / 2,
+            bottom: (tall - height) / 2,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: const StadiumBorder(),
+                color: track ?? c.well,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: AnimatedAlign(
+                  duration: time,
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment(-1 + 2 * index / (labels.length - 1), 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / labels.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        shape: const StadiumBorder(),
+                        color: c.raised,
+                        shadows: c.shadow,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (final (i, label) in labels.indexed)
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: i == index,
+                    label: label,
+                    hint: i == index ? hint : null,
+                    onTap: () => select(i),
+                    excludeSemantics: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => select(i),
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              children: [
+                                if (icons != null) ...[
+                                  IconTheme(
+                                    data: IconThemeData(
+                                      size: size + 1,
+                                      color: i == index ? c.text : c.muted,
+                                    ),
+                                    child: icons![i],
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                AnimatedDefaultTextStyle(
+                                  duration: time,
+                                  style: style(
+                                    size,
+                                    i == index ? 600 : 550,
+                                    i == index ? c.text : c.muted,
+                                  ),
+                                  child: Text(label),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // Whether a photo is picked: a white check, or an empty ring.
@@ -952,6 +1080,8 @@ class FilterPill extends StatelessWidget {
       button: true,
       child: InkWell(
         customBorder: const StadiumBorder(),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
         onTap: onTap,
         // Drawn 34 high inside a 44 high target.
         child: Padding(

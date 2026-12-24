@@ -332,8 +332,8 @@ void main() {
       ]);
       await show(tester, s, const Scaffold(body: LibraryPage()));
       await tester.pump();
-      expect(find.text('1,200 items'), findsOneWidget);
-      expect(find.text('Hold and drag to select'), findsOneWidget);
+      expect(find.text('1,200'), findsOneWidget);
+      expect(find.text('November 2025'), findsOneWidget);
       final thumb = find.byKey(const ValueKey('scrubber'));
       expect(thumb.hitTestable(), findsNothing);
       await tester.drag(find.byType(GridView), const Offset(0, -200));

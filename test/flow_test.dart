@@ -229,6 +229,12 @@ void main() {
       expect(tester.takeException(), isNull);
       if (tab != 'Home') await capture(tab);
       if (tab == 'Library') {
+        await tester.tap(find.text('Square'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+        );
+        await tester.pumpAndSettle();
         final origin = tester.getTopLeft(find.byType(GridView));
         final drag = await tester.startGesture(origin + const Offset(50, 60));
         await tester.pump(const Duration(milliseconds: 650));
@@ -265,7 +271,7 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 568);
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('2 marked'));
+    await tester.tap(find.byTooltip('Review marked items'));
     await tester.pumpAndSettle();
     expect(find.byType(SiftNav), findsNothing);
     await capture('review');

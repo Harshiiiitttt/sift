@@ -11,6 +11,7 @@ import 'package:sift/browse.dart';
 import 'package:sift/design.dart';
 import 'package:sift/discovery.dart';
 import 'package:sift/gallery.dart';
+import 'package:sift/icons.dart';
 import 'package:sift/library.dart';
 import 'package:sift/media.dart';
 import 'package:sift/navigation.dart';
@@ -32,7 +33,7 @@ class Item extends Media {
           width: 900,
           height: 1100,
           duration: video ? 70 + i : 0,
-          title: 'Item $i',
+          title: i == 5 ? 'Screenshot_5' : 'Item $i',
           createDateSecond:
               (date ?? DateTime(2025, 11, 28).subtract(Duration(days: i * 9)))
                   .millisecondsSinceEpoch ~/
@@ -212,7 +213,7 @@ void main() {
     await tester.tap(from);
     await work(tester);
     expect(find.textContaining(to), findsOneWidget, reason: to);
-    router.pop();
+    router.canPop() ? router.pop() : router.go('/');
     await tester.pumpAndSettle();
   }
 
@@ -313,33 +314,61 @@ void main() {
       // Lifted to stay visible, while the whole still adds up.
       expect(bar.shares.$3, closeTo(.06, .001));
       expect(bar.shares.$1 + bar.shares.$2 + bar.shares.$3, closeTo(1, .001));
-      expect(find.byTooltip('Pending deletions'), findsNothing);
-      expect(find.text(' · 1 / 50'), findsOneWidget);
-      expect(find.text('On this day'), findsOneWidget);
-      expect(find.text('2 memories'), findsOneWidget);
-      expect(find.textContaining('+ sets'), findsOneWidget);
-      final frames = find.descendant(
-        of: labelled('Resume session, next photos'),
-        matching: find.byType(MediaTile),
-      );
-      expect(frames, findsNWidgets(4));
-      expect(
-        {for (final e in frames.evaluate()) e.size!.width.round()}.length,
-        1,
-      );
+      for (final gone in ['Quick clean', 'Screenshots', 'By month']) {
+        expect(find.text(gone), findsNothing);
+      }
+      expect(find.text('1 of 50 reviewed · 49 left'), findsOneWidget);
+      final hero = labelled('Resume session, Recent');
+      final cards = find.descendant(of: hero, matching: find.byType(MediaTile));
+      expect(cards, findsNWidgets(3));
+      // The outer two show equally on both sides of the front one.
+      Rect extent(int i) {
+        final box = tester.renderObject<RenderBox>(cards.at(i));
+        return MatrixUtils.transformRect(
+          box.getTransformTo(null),
+          Offset.zero & box.size,
+        );
+      }
+
+      final front = extent(2);
+      expect(front.center.dx, closeTo(195, .1));
+      final (left, right) = (extent(0), extent(1));
+      expect(left.left, lessThan(front.left - 25));
+      expect(right.right, greaterThan(front.right + 25));
       expect(tester.takeException(), isNull);
       await capture(tester, 'home-$name');
 
-      await leads(tester, find.textContaining('3 marked ·'), '/pending');
+      await leads(tester, find.byTooltip('Review marked items'), '/pending');
       await leads(tester, find.byTooltip('Statistics'), '/stats');
       await leads(tester, find.text('Resume session'), '/session Recent');
-      await leads(tester, frames.first, '/session Recent');
+      await leads(tester, hero, '/session Recent');
       await leads(tester, find.byTooltip('Random shuffle'), '/session Random');
-      await leads(tester, find.text('On this day'), '/session On this day · ');
-      await leads(tester, find.text('Screenshots'), 'SmartMode.screenshots');
-      await leads(tester, find.text('Duplicates'), 'SmartMode.duplicates');
-      await leads(tester, find.text('See all'), '/months');
-      await leads(tester, find.text('Nov 2025'), '/session November 2025');
+      await leads(tester, find.text('All months'), '/months');
+
+      // Shuffle left the newest unfinished session. The other tabs are unmoved.
+      await tester.tap(labelled('On this day'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await capture(tester, 'home-deal-$name');
+      await tester.pumpAndSettle();
+      final now = DateTime.now();
+      String two(int n) => '${n % 100}'.padLeft(2, '0');
+      expect(
+        find.text('0 of 2 reviewed · ${now.year - 4}–${two(now.year - 2)}'),
+        findsOneWidget,
+      );
+      await capture(tester, 'home-past-$name');
+      await leads(
+        tester,
+        find.text('Sift 2 memories'),
+        '/session On this day · ',
+      );
+      await tester.tap(labelled('Latest'));
+      await tester.pumpAndSettle();
+      expect(find.text('November 2025'), findsOneWidget);
+      expect(find.text('1 of 4 reviewed · 3 left'), findsOneWidget);
+      expect(find.text('25'), findsOneWidget);
+      await leads(tester, find.text('Sift November'), '/session November 2025');
       expect(tester.takeException(), isNull);
       await close(tester, s);
     });
@@ -363,49 +392,87 @@ void main() {
       expect(find.byType(Pill), findsNothing);
       expect(find.byType(GroupCard), findsNothing);
       expect(find.byType(Panel), findsNothing);
-      expect(find.text('3.0 MB est.'), findsOneWidget);
+      expect(find.text('3.0 MB  reclaimable'), findsOneWidget);
+      expect(
+        tester
+            .widget<SiftIcon>(
+              find.descendant(
+                of: find.byType(QueueButton),
+                matching: find.byType(SiftIcon),
+              ),
+            )
+            .size,
+        17,
+      );
       // One row holds the label and the control.
       expect(
         tester.getCenter(find.text('Session size')).dy,
         closeTo(tester.getCenter(find.text('100')).dy, 1),
       );
-      final sizes = [
+      InkWell well(String label) => tester.widget<InkWell>(
+        find.ancestor(of: find.text(label), matching: find.byType(InkWell)),
+      );
+      expect(well('100').splashFactory, NoSplash.splashFactory);
+      expect(well('100').highlightColor, Colors.transparent);
+      // The photo pair shares a row and a size.
+      final (videos, memories) = (
+        find
+            .ancestor(
+              of: find.text('Large videos'),
+              matching: find.byType(ClipRRect),
+            )
+            .first,
+        find
+            .ancestor(
+              of: find.text('Forgotten\nmemories'),
+              matching: find.byType(ClipRRect),
+            )
+            .first,
+      );
+      expect(tester.getSize(videos), tester.getSize(memories));
+      expect(tester.getSize(videos).height, 158);
+      expect(tester.getTopLeft(videos).dy, tester.getTopLeft(memories).dy);
+      expect(find.textContaining('13 videos'), findsOneWidget);
+      // The ledger: four rows, one under the other, sizes on one edge.
+      final rows = [
         for (final mode in ['Duplicates', 'Similar', 'Screenshots', 'Blurry'])
-          tester.getSize(
-            find.ancestor(of: find.text(mode), matching: find.byType(Well)),
+          tester.getRect(
+            find.ancestor(of: find.text(mode), matching: find.byType(InkWell)),
           ),
       ];
-      expect(sizes.toSet().length, 1);
+      for (int i = 1; i < 4; i++) {
+        expect(rows[i].top, greaterThanOrEqualTo(rows[i - 1].bottom));
+        expect(rows[i].size, rows[0].size);
+      }
+      final sizes = find.text('3.0 MB');
+      expect(sizes, findsNWidgets(2));
+      expect(
+        tester.getTopRight(sizes.at(0)).dx,
+        tester.getTopRight(sizes.at(1)).dx,
+      );
       await capture(tester, 'clean-$name');
       await tester.tap(find.text('100'));
       await work(tester);
       expect(s.limit, 100);
-
-      final videos = labelled('Sift large videos');
-      expect(
-        find.descendant(of: videos, matching: find.byType(MediaTile)),
-        findsNWidgets(3),
-      );
       await leads(tester, videos, '/session Large videos');
-      for (final (row, to) in const [
-        ('Monthly cleanup', '/months false'),
-        ('Yearly cleanup', '/months true'),
-        ('Recent photos', '/session Recent photos'),
+      await leads(tester, memories, '/session Forgotten memories');
+      await leads(tester, find.text('Similar'), 'SmartMode.similar');
+      expect(find.text('In progress'), findsOneWidget);
+      for (final (tile, to) in const [
+        ('Monthly', '/months false'),
+        ('Yearly', '/months true'),
+        ('Recent', '/session Recent photos'),
       ]) {
-        final target = find.text(row);
+        final target = find.text(tile);
         await tester.scrollUntilVisible(target, 120);
         await leads(tester, target, to);
         expect(
           tester
-              .getSize(
-                find.ancestor(of: target, matching: find.byType(InkWell)).first,
-              )
+              .getSize(find.ancestor(of: target, matching: find.byType(Well)))
               .height,
           greaterThanOrEqualTo(44),
         );
       }
-      // Every large file here is a video, which has its own strip.
-      expect(find.text(largeFeed), findsNothing);
       expect(tester.takeException(), isNull);
       await capture(tester, 'clean-end-$name');
       await close(tester, s);
@@ -460,10 +527,13 @@ void main() {
       tester,
     ) async {
       final s = await open(tester, library());
-      await tester.runAsync(() => s.favourite([s.media[1]], true));
+      await tester.runAsync(() async {
+        await s.favourite([s.media[1]], true);
+        await s.set('libraryLayout', 'square');
+      });
       await show(tester, s, const LibraryPage(), ink: ink, tab: 2);
       await work(tester);
-      expect(find.text('92 items'), findsOneWidget);
+      expect(find.text('92'), findsOneWidget);
       await capture(tester, 'library-$name');
       final grid = find.byType(GridView);
       final before = tester.getTopLeft(grid).dy;
@@ -481,8 +551,7 @@ void main() {
       expect(find.text('2 selected'), findsOneWidget);
       await g.up();
       await work(tester);
-      expect(tester.getTopLeft(grid).dy, lessThan(before - 80));
-      expect(find.byType(TextField), findsNothing);
+      expect(tester.getTopLeft(grid).dy, lessThan(before - 30));
       expect(selecting.value, true);
       expect(find.text('Clean').hitTestable(), findsNothing);
       for (final action in ['Keep', 'Favourite', 'Mark for deletion']) {
@@ -498,11 +567,10 @@ void main() {
       expect(marks.where((m) => m.active).length, 2);
       await capture(tester, 'library-picking-$name');
 
-      // Back leaves the selection, not the page.
-      await tester.binding.handlePopRoute();
+      await tester.tap(find.byTooltip('Cancel'));
       await tester.pumpAndSettle();
       expect(selecting.value, false);
-      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byTooltip('Search'), findsOneWidget);
       await tester.longPress(find.byType(MediaTile).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Mark'));
@@ -510,11 +578,23 @@ void main() {
       expect(s.pending.single, s.media.first);
       expect(selecting.value, false);
 
-      await tester.tap(find.byTooltip('Filter media'));
+      expect(labelled('Filter media'), findsNothing);
+      await tester.tap(find.text('Photos'));
       await tester.pumpAndSettle();
+      expect(find.text('79'), findsOneWidget);
+      await tester.tap(find.text('Screenshots'));
+      await tester.pumpAndSettle();
+      expect(find.text('1'), findsOneWidget);
+      expect(find.byType(MediaTile), findsOneWidget);
       await tester.tap(find.text('Videos'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('13 videos · '), findsOneWidget);
+      expect(
+        tester
+            .widgetList<MediaTile>(find.byType(MediaTile))
+            .every((t) => t.item.video),
+        true,
+      );
+      expect(find.text('13'), findsOneWidget);
       await tester.runAsync(() => s.set('grid', 2));
       await work(tester);
       final tile = tester.getSize(find.byType(MediaTile).first);
@@ -533,10 +613,13 @@ void main() {
       await tester.tap(find.byTooltip('Cancel'));
       await tester.pumpAndSettle(const Duration(seconds: 1));
       await capture(tester, 'library-videos-$name');
-      await tester.tap(labelled('Clear Videos filter'));
+      await tester.ensureVisible(find.text('All'));
+      await tester.tap(find.text('All'));
       await tester.pumpAndSettle();
-      expect(find.text('92 items'), findsOneWidget);
+      expect(find.text('92'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Albums'));
+      await tester.pumpAndSettle();
       await tester.runAsync(() => tester.tap(find.text('Albums')));
       await work(tester);
       expect(find.text('4 albums'), findsOneWidget);
@@ -559,32 +642,61 @@ void main() {
       expect(find.text('Locked'), findsNothing);
       await tester.tap(find.text('Camera'));
       await work(tester);
-      expect(find.text('2 items'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+      expect(labelled('Filter media'), findsOneWidget);
       expect(find.byTooltip('Albums'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester, s);
     });
   }
 
-  testWidgets('home falls back when there is nothing from today', (
-    tester,
-  ) async {
-    final old = Item(1, date: DateTime.now().subtract(Duration(days: 900)));
-    var s = await open(tester, [old]);
-    await show(tester, s, const HomePage());
-    await work(tester);
-    expect(find.text('On this day'), findsNothing);
-    expect(find.text('Forgotten memories'), findsOneWidget);
-    expect(find.text('0 reviewed'), findsOneWidget);
-    expect(find.text('Today 0 / 20'), findsOneWidget);
-    await close(tester, s);
-    s = await open(tester, [
-      Item(1, date: DateTime.now().subtract(const Duration(days: 40))),
+  testWidgets('home always has somewhere to go', (tester) async {
+    DateTime ago(int days) => DateTime.now().subtract(Duration(days: days));
+    // Nothing from this day, so older photos take its place.
+    var s = await open(tester, [
+      Item(0, date: ago(40)),
+      Item(1, date: ago(900)),
     ]);
     await show(tester, s, const HomePage());
     await work(tester);
-    expect(find.text('Blurry photos'), findsOneWidget);
-    await leads(tester, find.text('Blurry photos'), 'SmartMode.blur');
+    expect(find.text('On this day'), findsNothing);
+    expect(find.text('Start sifting'), findsOneWidget);
+    expect(find.text('0 of 2 reviewed'), findsOneWidget);
+    expect(find.byType(QueueButton), findsNothing);
+    await tester.tap(labelled('Memories'));
+    await tester.pumpAndSettle();
+    await leads(tester, find.text('Sift memories'), 'Forgotten memories');
+
+    // Once those are done, the tab says so and leads to what is marked.
+    await tester.runAsync(() => s.decide({s.media[1]: Decision.trash}));
+    await work(tester);
+    expect(find.text('Done · 1 reviewed'), findsOneWidget);
+    expect(find.text('100'), findsOneWidget);
+    await leads(tester, find.text('Review 1 marked'), '/pending');
+
+    // With everything done there is one stage and no tabs.
+    await tester.runAsync(() => s.decide({s.media[0]: Decision.keep}));
+    await work(tester);
+    expect(find.text('All caught up'), findsOneWidget);
+    expect(find.text('2 items sorted'), findsOneWidget);
+    expect(labelled('Memories'), findsNothing);
+    expect(find.text('Review 1 marked'), findsOneWidget);
+    await tester.runAsync(() => s.decide({s.media[1]: Decision.keep}));
+    await work(tester);
+    await capture(tester, 'home-done');
+    await leads(tester, find.text('Open Clean'), '/clean');
+    await close(tester, s);
+
+    // Large files stand in when nothing is old.
+    s = await open(tester, [
+      Item(0, date: ago(3), size: 90000000, video: true),
+      Item(1, date: ago(4)),
+    ]);
+    await show(tester, s, const HomePage());
+    await work(tester);
+    await tester.tap(labelled('Large files'));
+    await tester.pumpAndSettle();
+    await leads(tester, find.text('Sift large files'), largeFeed);
     await close(tester, s);
   });
 
@@ -637,6 +749,12 @@ void main() {
         await show(tester, s, page, text: text, still: true);
         await work(tester);
         expect(tester.takeException(), isNull, reason: name);
+        if (name == 'home' && text < 2) {
+          expect(
+            tester.getBottomLeft(find.byType(FilledButton)).dy,
+            lessThanOrEqualTo(tester.getTopLeft(find.byType(NavCapsule)).dy),
+          );
+        }
         if (width == 320 && text != 1.15) {
           await capture(tester, 'narrow-$name-$text');
         }
@@ -645,6 +763,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: 'picking');
           await tester.tap(find.byTooltip('Cancel'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Albums'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Albums'));
           await work(tester);

@@ -68,32 +68,7 @@ class _AppState extends ConsumerState<App> {
     routes: [
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute.indexedStack(
-        builder: (_, s, shell) => Scaffold(
-          extendBody: true,
-          body: _TabArrival(index: shell.currentIndex, child: shell),
-          // Its animation must not repaint the page behind it.
-          bottomNavigationBar: RepaintBoundary(
-            child: ValueListenableBuilder(
-              valueListenable: selecting,
-              // Hidden in place, so the page keeps its bottom padding.
-              builder: (context, hidden, child) => IgnorePointer(
-                ignoring: hidden,
-                child: ExcludeSemantics(
-                  excluding: hidden,
-                  child: AnimatedOpacity(
-                    opacity: hidden ? 0 : 1,
-                    duration: context.time(Motion.filter),
-                    child: child,
-                  ),
-                ),
-              ),
-              child: SiftNav(
-                index: shell.currentIndex,
-                select: (index) => shell.goBranch(index),
-              ),
-            ),
-          ),
-        ),
+        builder: (_, s, shell) => _Shell(shell),
         branches: [
           for (final e in const {
             '/home': HomePage(),
@@ -203,6 +178,114 @@ class _AppState extends ConsumerState<App> {
       ),
     );
   }
+}
+
+// Holds the tabs, and decides what Back means while no page is open above them.
+class _Shell extends StatefulWidget {
+  const _Shell(this.shell);
+  final StatefulNavigationShell shell;
+  @override
+  State<_Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<_Shell> {
+  // Tabs to go back through, each once and newest last. Home starts it afresh.
+  final visited = <int>[0];
+  // Runs while a second Back would leave the app.
+  Timer? leaving;
+  int get index => widget.shell.currentIndex;
+
+  void visit() {
+    if (index == 0) visited.clear();
+    visited
+      ..remove(index)
+      ..add(index);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    visit();
+  }
+
+  @override
+  void didUpdateWidget(_Shell old) {
+    super.didUpdateWidget(old);
+    if (visited.last == index) return;
+    visit();
+    leaving?.cancel();
+    leaving = null;
+  }
+
+  @override
+  void dispose() {
+    leaving?.cancel();
+    super.dispose();
+  }
+
+  void back() {
+    if (backSteps[index]?.call() ?? false) return;
+    if (index != 0) {
+      visited.remove(index);
+      widget.shell.goBranch(visited.lastOrNull ?? 0);
+      return;
+    }
+    if (leaving?.isActive ?? false) {
+      SystemNavigator.pop();
+      return;
+    }
+    const pause = Duration(seconds: 2);
+    leaving = Timer(pause, () {});
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Press back again to exit'),
+          duration: pause,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped) back();
+    },
+    // Each tab has a navigator of its own, which reports that it has nothing to
+    // pop. Android would then close the app without asking the shell.
+    child: NotificationListener<NavigationNotification>(
+      onNotification: (notice) {
+        if (notice.canHandlePop) return false;
+        const NavigationNotification(canHandlePop: true).dispatch(context);
+        return true;
+      },
+      child: Scaffold(
+        extendBody: true,
+        body: _TabArrival(index: index, child: widget.shell),
+        // Its animation must not repaint the page behind it.
+        bottomNavigationBar: RepaintBoundary(
+          child: ValueListenableBuilder(
+            valueListenable: selecting,
+            // Hidden in place, so the page keeps its bottom padding.
+            builder: (context, hidden, child) => IgnorePointer(
+              ignoring: hidden,
+              child: ExcludeSemantics(
+                excluding: hidden,
+                child: AnimatedOpacity(
+                  opacity: hidden ? 0 : 1,
+                  duration: context.time(Motion.filter),
+                  child: child,
+                ),
+              ),
+            ),
+            child: SiftNav(index: index, select: widget.shell.goBranch),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 // A new tab fades in from the side it lies on. The tabs themselves stay alive

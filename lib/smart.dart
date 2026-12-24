@@ -1,12 +1,16 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'design.dart';
 import 'discovery.dart';
 import 'gallery.dart';
+import 'icons.dart';
 import 'media.dart';
 import 'session.dart';
 import 'store.dart';
@@ -232,7 +236,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
   Widget page(BuildContext context, Sift s) {
     final c = context.ink;
     final number = NumberFormat.decimalPattern();
-    final busy = scan.busy(mode), failed = scan.failed(mode);
+    final busy = scan.busy(mode);
     final chosen = pills[pill];
     // What the capsule lets through, and then the pill.
     final open = everything
@@ -277,20 +281,18 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     final items = sets.fold(0, (n, e) => n + e.items.length);
     final detail = switch (mode) {
       SmartMode.duplicates =>
-        'Tap to mark · ${tally(sets.length, 'exact set')}',
-      SmartMode.similar =>
-        'Tap to mark · ${tally(sets.length, 'lookalike set')}',
-      SmartMode.blur => 'Tap to mark · ${tally(items, 'blurry shot')}',
+        '${tally(sets.length, 'set')} · ${tally(sets.fold(0, (n, e) => n + extras(s, e).length), 'extra')}',
+      SmartMode.similar => tally(sets.length, 'set'),
+      SmartMode.blur => tally(items, 'blurry shot'),
       SmartMode.screenshots =>
         '${tally(items, 'item')} · ${number.format(sets.fold(0, (n, e) => n + s.reviewedIn(e.items)))} reviewed',
     };
-    final status = [
-      if (scan.error != null)
-        scan.error!
-      else if (busy)
-        'Scanning on this device…',
-      if (failed > 0) '${number.format(failed)} unavailable',
-    ].join(' · ');
+    // Nothing left to decide, and nothing went wrong finding that out.
+    final done =
+        mode != SmartMode.screenshots &&
+        open.isEmpty &&
+        !busy &&
+        scan.error == null;
 
     final marking = mode != SmartMode.screenshots || picking || picked;
     final clears = mode == SmartMode.blur
@@ -328,72 +330,102 @@ class _SmartPageState extends ConsumerState<SmartPage> {
               child: SizedBox(
                 height: 2,
                 child: busy
-                    ? const LinearProgressIndicator(minHeight: 2)
+                    ? const LinearProgressIndicator(
+                        minHeight: 2,
+                        semanticsLabel: 'Scanning on this device',
+                      )
                     : null,
               ),
             ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          BigFigure(sets.isEmpty && busy ? '…' : bytes(total)),
-                          const SizedBox(height: 2),
-                          Text(
-                            detail,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: style(13, 450, c.muted).tabular,
-                          ),
-                        ],
-                      ),
-                    ),
-                    space,
-                    MediaQuery.withClampedTextScaling(
-                      maxScaleFactor: 1.3,
-                      child: Segments(
-                        [exact ? 'Extras' : 'Unreviewed', 'All'],
-                        everything ? 1 : 0,
-                        (i) => setState(() => everything = i == 1),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (status.isNotEmpty)
+            if (!done || sets.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-                  child: Text(status, style: style(13, 450, c.muted).tabular),
-                ),
-              ),
-            SliverToBoxAdapter(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
-                child: Row(
-                  children: [
-                    for (final (i, label) in pills.indexed) ...[
-                      FilterPill(
-                        label,
-                        count: label == 'Largest' ? null : count(label),
-                        strong: true,
-                        selected: i == pill,
-                        onTap: () => setState(() => pill = i),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            BigFigure(
+                              sets.isEmpty && busy ? '…' : bytes(total),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style(13, 450, c.muted).tabular,
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: 8),
+                      space,
+                      MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: 1.3,
+                        child: Segments(
+                          [exact ? 'Extras' : 'Unreviewed', 'All'],
+                          everything ? 1 : 0,
+                          (i) => setState(() => everything = i == 1),
+                        ),
+                      ),
                     ],
-                  ],
+                  ),
                 ),
               ),
-            ),
-            if (keys.isEmpty)
+            if (scan.error case final error?)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: c.blush,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Text(error, style: style(13, 500, c.dangerText)),
+                    ),
+                  ),
+                ),
+              ),
+            if (!done)
+              SliverToBoxAdapter(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
+                  child: Row(
+                    children: [
+                      for (final (i, label) in pills.indexed) ...[
+                        FilterPill(
+                          label,
+                          count: label == 'Largest' ? null : count(label),
+                          strong: true,
+                          selected: i == pill,
+                          onTap: () => setState(() => pill = i),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            if (done)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _AllDone(
+                  mode,
+                  sift: () => s.media.isEmpty
+                      ? context.go('/home')
+                      : begin(context, s, 'Recent', s.media),
+                  back: () => Navigator.maybePop(context),
+                ),
+              )
+            else if (keys.isEmpty)
               SliverToBoxAdapter(
                 child: busy && sets.isEmpty
                     ? Padding(
@@ -426,9 +458,14 @@ class _SmartPageState extends ConsumerState<SmartPage> {
             else
               ...months(context, s, sheet, marking),
             SliverToBoxAdapter(
-              child: SizedBox(
-                height: MediaQuery.paddingOf(context).bottom + 20,
-              ),
+              child: done
+                  ? null
+                  : SizedBox(
+                      height: math.max(
+                        104,
+                        MediaQuery.paddingOf(context).bottom + 28,
+                      ),
+                    ),
             ),
           ],
         ),
@@ -552,24 +589,11 @@ class _SmartPageState extends ConsumerState<SmartPage> {
           child: Row(
             children: [
               Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text.rich(
-                    TextSpan(
-                      text:
-                          'Set ${index + 1} · ${items.length} ${exact ? "identical" : "similar"}',
-                      children: [
-                        if (set.size > 0)
-                          TextSpan(
-                            text: '  ${bytes(set.size)}',
-                            style: style(13, 450, c.muted),
-                          ),
-                      ],
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(15, 620, c.text).tabular,
-                  ),
+                child: _RowTitle(
+                  'Set ${index + 1} · ${items.length}',
+                  set.size > 0 ? bytes(set.size) : null,
+                  label:
+                      'Set ${index + 1}, ${items.length} ${exact ? "identical" : "similar"}, ${bytes(set.size)}',
                 ),
               ),
               if (exact)
@@ -660,7 +684,6 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     List<Media> sheet,
     bool marking,
   ) {
-    final c = context.ink;
     final result = <Widget>[];
     for (int start = 0; start < sheet.length;) {
       final month = sheet[start].month;
@@ -678,23 +701,9 @@ class _SmartPageState extends ConsumerState<SmartPage> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: Text.rich(
-                        TextSpan(
-                          text: DateFormat.yMMMM().format(items.first.date),
-                          children: [
-                            TextSpan(
-                              text:
-                                  '  ${NumberFormat.decimalPattern().format(items.length)}',
-                              style: style(13, 450, c.muted),
-                            ),
-                          ],
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: style(16, 620, c.text).tabular,
-                      ),
+                    child: _RowTitle(
+                      DateFormat.yMMMM().format(items.first.date),
+                      NumberFormat.decimalPattern().format(items.length),
                     ),
                   ),
                   QuietAction(
@@ -862,6 +871,119 @@ class _SmartPageState extends ConsumerState<SmartPage> {
   }
 }
 
+// A set or month with a quiet figure after it, always on one line. The name
+// gives way before the figure does.
+class _RowTitle extends StatelessWidget {
+  const _RowTitle(this.title, this.note, {this.label});
+  final String title;
+  final String? note, label;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return Semantics(
+      header: true,
+      label: label,
+      excludeSemantics: label != null,
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.3,
+        child: LayoutBuilder(
+          builder: (context, box) => Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style(15.5, 620, c.text).tabular,
+                ),
+              ),
+              // Very large text on a narrow screen has room for the name only.
+              if (note != null &&
+                  box.maxWidth >=
+                      MediaQuery.textScalerOf(context).scale(124)) ...[
+                const SizedBox(width: 8),
+                Text(
+                  note!,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: style(13, 450, c.muted).tabular,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Nothing left here, and somewhere to go while it is going well.
+class _AllDone extends StatelessWidget {
+  const _AllDone(this.mode, {required this.sift, required this.back});
+  final SmartMode mode;
+  final VoidCallback sift, back;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final (title, line) = switch (mode) {
+      SmartMode.duplicates => (
+        'Zero duplicates left',
+        'Your gallery is clean and duplicate-free. Ready to sift your recent photos?',
+      ),
+      SmartMode.similar => (
+        'All lookalikes sorted',
+        'Every burst is down to the keeper. Keep the streak going with your recent photos.',
+      ),
+      _ => (
+        'Blurry shots cleared',
+        'Only sharp memories left. You’re doing great — tackle your recent photos next.',
+      ),
+    };
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 24, 32, 56),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: c.leaf),
+              child: SiftIcon(Glyph.keep, size: 32, color: c.lime),
+            ),
+            const SizedBox(height: 24),
+            Semantics(
+              header: true,
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                style: style(24, 650, c.text),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 300),
+              child: Text(
+                line,
+                textAlign: TextAlign.center,
+                style: style(15, 450, c.muted).copyWith(height: 1.45),
+              ),
+            ),
+            const SizedBox(height: 28),
+            DockPill('Sift recent photos', sift, arrow: true),
+            const SizedBox(height: 8),
+            QuietAction('Back to Clean', back),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // Marks a whole set, and says so once it has.
 class _AllPill extends StatelessWidget {
   const _AllPill(this.active, this.onTap, {super.key});
@@ -1006,20 +1128,25 @@ class _Shot extends StatelessWidget {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: DecoratedBox(
+                            // Stands clear of any text in the photo.
                             decoration: ShapeDecoration(
-                              shape: const StadiumBorder(),
-                              color: c.scrim,
+                              shape: StadiumBorder(
+                                side: BorderSide(
+                                  color: c.pick.withValues(alpha: .14),
+                                ),
+                              ),
+                              color: Colors.black.withValues(alpha: .72),
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
+                                horizontal: 7,
+                                vertical: 2.5,
                               ),
                               child: Text(
                                 tag!,
                                 maxLines: 1,
                                 textScaler: TextScaler.noScaling,
-                                style: style(11, 620, c.pick).tabular,
+                                style: style(10.5, 600, c.pick).tabular,
                               ),
                             ),
                           ),

@@ -117,6 +117,9 @@ class Discovery extends ChangeNotifier {
   bool _running = false, _enabled = false, paused = false;
   String? error;
   int failed(SmartMode m) => _errors[m] ?? 0;
+  // How sharp a photo measured, higher being sharper. Null until it is scanned.
+  double? sharpness(Media m) =>
+      (_cache[m.scanKey]?['focus'] as num?)?.toDouble();
   bool busy(SmartMode m) =>
       error == null &&
       (s.loading ||

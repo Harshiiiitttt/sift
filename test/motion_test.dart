@@ -159,7 +159,7 @@ void main() {
       );
       await show(tester, s, const PendingPage(), still: still, ink: ink);
       await tester.pumpAndSettle();
-      expect(find.text('Delete 4'), findsOneWidget);
+      expect(find.textContaining('Delete 4 items'), findsOneWidget);
       await tester.tap(find.byTooltip('Restore to kept').first);
       await tester.pump();
       if (!still) {
@@ -171,13 +171,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.pending.length, 3);
       expect(s.marked.size, 9000000);
-      expect(find.text('Delete 3'), findsOneWidget);
+      expect(find.textContaining('Delete 3 items'), findsOneWidget);
       await tester.tap(find.text('Undo'));
       await work(tester);
       await tester.pumpAndSettle();
       expect(s.pending.length, 4);
       expect(s.marked.size, 10000000);
-      expect(find.text('Delete 4'), findsOneWidget);
+      expect(find.textContaining('Delete 4 items'), findsOneWidget);
       expect(find.byTooltip('Deselect'), findsNWidgets(4));
       expect(tester.takeException(), isNull);
       await close(tester, s);

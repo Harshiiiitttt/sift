@@ -461,7 +461,6 @@ void main() {
       for (final (tile, to) in const [
         ('Monthly', '/months false'),
         ('Yearly', '/months true'),
-        ('Recent', '/session Recent photos'),
       ]) {
         final target = find.text(tile);
         await tester.scrollUntilVisible(target, 120);

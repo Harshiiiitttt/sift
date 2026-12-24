@@ -1,17 +1,17 @@
-import 'package:intl/intl.dart';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'discovery.dart';
-import 'totals.dart';
-export 'discovery.dart' show SmartMode;
 import 'design.dart';
+import 'discovery.dart';
 import 'gallery.dart';
 import 'media.dart';
 import 'session.dart';
 import 'store.dart';
+import 'totals.dart';
+export 'discovery.dart' show SmartMode;
 
 // Keep category counts in sync with the media shown in each review.
 Iterable<Media> visibleMatches(Sift s, Iterable<Media> items) => items.where(
@@ -21,6 +21,19 @@ Iterable<Media> visibleMatches(Sift s, Iterable<Media> items) => items.where(
       !s.isProtected(m) &&
       (!m.video || s.flag('videos', true)),
 );
+
+// Below this a photo is strongly blurred. The rest of the matches are soft.
+const _strongBlur = 35.0;
+const _categories = ['Conversations', 'Notes', 'Receipts', 'Documents'];
+
+// Copies or lookalikes, or one text category of screenshots.
+class _Set {
+  _Set(this.id, this.items);
+  final String id;
+  final List<Media> items;
+  late final int size = items.fold(0, (n, m) => n + m.size);
+  late final Set<String> keys = {for (final m in items) m.key};
+}
 
 class SmartPage extends ConsumerStatefulWidget {
   const SmartPage(this.mode, {super.key});
@@ -32,8 +45,17 @@ class SmartPage extends ConsumerStatefulWidget {
 class _SmartPageState extends ConsumerState<SmartPage> {
   late final Discovery scan;
   SmartMode get mode => widget.mode;
+  bool get exact => mode == SmartMode.duplicates;
+  bool get paired => exact || mode == SmartMode.similar;
   final selection = <String>{};
+  // Sets with more than three photos that have been opened out.
+  final opened = <String>{};
   bool saving = false;
+  // Screenshots open on tap until Select is chosen. Elsewhere a tap marks.
+  bool picking = false;
+  bool everything = false;
+  int pill = 0;
+
   @override
   void initState() {
     super.initState();
@@ -47,204 +69,138 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     super.dispose();
   }
 
-  Future<void> apply(Sift s, Decision decision) async {
-    if (saving) return;
-    setState(() => saving = true);
-    try {
-      final chosen = selection.map((key) => s.byKey[key]).whereType<Media>();
-      await s.decide({for (final m in chosen) m: decision});
-      selection.clear();
-    } catch (_) {
-      if (mounted) say(context, 'Could not save your choices.');
-    } finally {
-      if (mounted) setState(() => saving = false);
+  // Marking photos rebuilds the page, so matches are gathered only when the
+  // gallery or the scan has changed.
+  Object? gathered;
+  List<_Set> sets = const [];
+  Map<String, String> category = const {};
+  void gather(Sift s) {
+    final now = (s, s.version, scan.version);
+    if (gathered == now) return;
+    gathered = now;
+    category = {
+      for (final e in scan.groups[mode]!.entries)
+        for (final m in e.value) m.key: e.key,
+    };
+    sets = [
+      for (final e in scan.groups[mode]!.entries)
+        if (visibleMatches(s, e.value).toList() case final items
+            when items.length >= (paired ? 2 : 1))
+          _Set(e.key, paired ? leadFirst(s, items) : items),
+    ];
+    if (!paired && sets.isNotEmpty) {
+      sets = [
+        _Set(
+          mode.name,
+          [for (final e in sets) ...e.items]
+            ..sort((a, b) => b.date.compareTo(a.date)),
+        ),
+      ];
     }
+    final here = {for (final e in sets) ...e.keys};
+    selection.removeWhere((k) => !here.contains(k));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final s = ref.watch(siftProvider);
-    final exact = mode == SmartMode.duplicates;
-    final paired = exact || mode == SmartMode.similar;
-    return ListenableBuilder(
-      listenable: scan,
-      builder: (context, _) {
-        final busy = scan.busy(mode);
-        final groups = <String, List<Media>>{};
-        for (final e in scan.groups[mode]!.entries) {
-          if (paired && e.value.length < 2) continue;
-          final active = visibleMatches(s, e.value).toList();
-          if (active.length >= (paired ? 2 : 1)) groups[e.key] = active;
-        }
-        final labels = groups.keys.toList();
-        if (selection.isNotEmpty) {
-          final visible = groups.values
-              .expand((e) => e)
-              .map((m) => m.key)
-              .toSet();
-          selection.removeWhere((k) => !visible.contains(k));
-        }
-        final chosen = MediaTotals(
-          selection.map((k) => s.byKey[k]).whereType<Media>(),
-        );
-        final failed = scan.failed(mode);
-        final extras = exact
-            ? [for (final g in groups.values) ...extraCopies(s, g)]
-            : const <Media>[];
-        return Scaffold(
-          appBar: AppBar(
-            leading: backControl(context),
-            title: Text(
-              exact
-                  ? 'Duplicates'
-                  : mode == SmartMode.similar
-                  ? 'Similar'
-                  : mode.title,
-              maxLines: 2,
-              style: style(18, 700),
-            ),
-          ),
-          // Outside the body, so snackbars float above these buttons.
-          bottomNavigationBar:
-              exact && (groups.isNotEmpty || s.marked.count > 0)
-              ? dock(s, chosen, extras)
-              : null,
-          body: SafeArea(
-            child: Column(
-              children: [
-                if (busy) const LinearProgressIndicator(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                  child: Text(
-                    scan.error ??
-                        [
-                          if (busy) 'Scanning on this device…',
-                          if (failed > 0) '$failed unavailable',
-                          if (exact)
-                            'Identical file contents. Tap a photo to preview.',
-                          if (mode == SmartMode.similar)
-                            'Visual matches may differ. Compare before deciding.',
-                        ].join('  '),
-                    textAlign: TextAlign.center,
-                    style: style(14, 500, context.ink.muted),
-                  ),
-                ),
-                Expanded(
-                  child: groups.isEmpty
-                      ? (busy
-                            ? const Align(
-                                alignment: Alignment.topCenter,
-                                child: Padding(
-                                  padding: EdgeInsets.all(20),
-                                  child: Text(
-                                    'Matches will appear here as they’re found.',
-                                  ),
-                                ),
-                              )
-                            : const Message(
-                                'No matches',
-                                'No more suggestions in the accessible gallery.',
-                                icon: LucideIcons.check,
-                              ))
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 16),
-                          itemCount: labels.length,
-                          itemBuilder: (context, i) {
-                            final label = labels[i], items = groups[label]!;
-                            if (exact) return duplicates(s, items, i, label);
-                            final name = paired
-                                ? 'Similar set ${i + 1}'
-                                : label;
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Heading(
-                                  '$name · ${items.length}',
-                                  action: paired ? 'Compare' : 'Sift',
-                                  onTap: () => paired
-                                      ? battle(context, s, items)
-                                      : begin(
-                                          context,
-                                          s,
-                                          label,
-                                          items,
-                                          feed: label,
-                                        ),
-                                ),
-                                SizedBox(
-                                  height: 136,
-                                  child: ListView.separated(
-                                    scrollDirection: Axis.horizontal,
-                                    padding: gutter,
-                                    itemCount: items.length,
-                                    separatorBuilder: (_, i) =>
-                                        const SizedBox(width: 6),
-                                    itemBuilder: (context, j) =>
-                                        GestureDetector(
-                                          onTap: () =>
-                                              preview(context, items[j]),
-                                          child: SizedBox(
-                                            width: 108,
-                                            child: MediaHero(
-                                              items[j],
-                                              child: MediaTile(
-                                                items[j],
-                                                radius: 14,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: gutter,
-                                  child: Text(
-                                    '${s.reviewedIn(items)} reviewed',
-                                    style: style(13, 500, context.ink.muted),
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  // Prefer a favourite or explicitly kept original, then the oldest copy.
+  // Prefer a favourite or explicitly kept photo, then the oldest copy or the
+  // sharpest lookalike.
   int rank(Sift s, Media m) => s.favourites.contains(m.key)
       ? 2
       : s.states[m.key] == Decision.keep
       ? 1
       : 0;
-  Media original(Sift s, List<Media> group) => group.reduce((a, b) {
-    final x = rank(s, a), y = rank(s, b);
-    return y > x || y == x && b.date.isBefore(a.date) ? b : a;
-  });
-  // Copies safe to suggest. Favourites and earlier keeps are never included.
-  List<Media> extraCopies(Sift s, List<Media> group) {
-    final best = original(s, group);
+  List<Media> leadFirst(Sift s, List<Media> group) {
+    final lead = group.reduce((a, b) {
+      final x = rank(s, a), y = rank(s, b);
+      if (x != y) return y > x ? b : a;
+      if (exact) return b.date.isBefore(a.date) ? b : a;
+      final p = scan.sharpness(a) ?? 0, q = scan.sharpness(b) ?? 0;
+      return q > p || q == p && b.size > a.size ? b : a;
+    });
     return [
+      lead,
       for (final m in group)
-        if (m != best && rank(s, m) == 0) m,
+        if (m != lead) m,
     ];
   }
 
-  Future<void> markExtras(Sift s, List<Media> extras) async {
-    if (saving || extras.isEmpty) return;
+  // Copies safe to suggest. Favourites and earlier keeps are never included.
+  List<Media> extras(Sift s, _Set set) => [
+    for (final m in set.items.skip(1))
+      if (rank(s, m) == 0) m,
+  ];
+
+  bool fresh(Sift s, Media m) => !s.states.containsKey(m.key);
+  bool strong(Media m) {
+    final sharp = scan.sharpness(m);
+    return sharp != null && sharp < _strongBlur;
+  }
+
+  String kind(Media m) {
+    final name = category[m.key];
+    return _categories.contains(name) ? name! : 'Other';
+  }
+
+  List<String> get pills => switch (mode) {
+    SmartMode.duplicates => const ['All', 'Photos', 'Videos', 'Largest'],
+    SmartMode.similar => const ['All', 'Bursts', 'Pairs', 'Largest'],
+    SmartMode.blur => const ['All', 'Strong blur', 'Soft focus'],
+    SmartMode.screenshots => const ['All', ..._categories, 'Other'],
+  };
+  bool fits(String pill, _Set set) => switch (pill) {
+    'Photos' => !set.items.first.video,
+    'Videos' => set.items.first.video,
+    'Bursts' => set.items.length > 2,
+    'Pairs' => set.items.length == 2,
+    _ => true,
+  };
+  bool holds(String pill, Media m) => switch (pill) {
+    'All' => true,
+    'Strong blur' => strong(m),
+    'Soft focus' => !strong(m),
+    _ => kind(m) == pill,
+  };
+
+  void tap(Sift s, VoidCallback change) {
+    if (saving) return;
+    if (s.flag('haptic', true)) HapticFeedback.selectionClick();
+    setState(change);
+  }
+
+  void pick(Sift s, Media m) => tap(s, () {
+    if (!selection.remove(m.key)) selection.add(m.key);
+  });
+  // Marks all of them, or none when all are marked already.
+  void pickAll(Sift s, Iterable<String> keys) => tap(
+    s,
+    () => keys.every(selection.contains)
+        ? selection.removeAll(keys)
+        : selection.addAll(keys),
+  );
+  void keepOne(Sift s, Iterable<_Set> sets) => tap(s, () {
+    for (final set in sets) {
+      selection
+        ..removeAll(set.keys)
+        ..addAll(extras(s, set).map((m) => m.key));
+    }
+  });
+
+  // Queues the marked photos and opens the review. Originals stay in the
+  // gallery until the deletion is confirmed there.
+  Future<void> delete(Sift s) async {
+    if (saving || selection.isEmpty) return;
     setState(() => saving = true);
+    final keys = {...selection};
     try {
-      await s.decide({for (final m in extras) m: Decision.trash});
-      selection.removeAll(extras.map((m) => m.key));
+      await s.decide({
+        for (final key in keys)
+          if (s.byKey[key] != null) s.byKey[key]!: Decision.trash,
+      });
+      selection.clear();
+      picking = false;
       if (mounted) {
-        say(
+        Navigator.push(
           context,
-          'Marked ${extras.length} for review. Nothing is deleted yet.',
+          MaterialPageRoute<void>(builder: (_) => PendingPage(only: keys)),
         );
       }
     } catch (_) {
@@ -254,157 +210,225 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     }
   }
 
-  void review() => Navigator.push(
-    context,
-    MaterialPageRoute<void>(builder: (_) => const PendingPage()),
-  );
+  String get name => switch (mode) {
+    SmartMode.duplicates => 'Duplicates',
+    SmartMode.similar => 'Similar',
+    SmartMode.blur => 'Blurry',
+    SmartMode.screenshots => 'Screenshots',
+  };
 
-  Widget dock(Sift s, MediaTotals chosen, List<Media> extras) {
-    final picked = selection.isNotEmpty;
-    final muted = style(14, 520, context.ink.muted);
-    return Dock(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: picked
-                    ? Text(
-                        '${chosen.count} selected · ${chosen.weight}',
-                        style: muted,
-                      )
-                    : Text(
-                        extras.isEmpty
-                            ? 'No extra copies left'
-                            : '${tallyCopies(extras.length)} · ${MediaTotals(extras).weight}',
-                        style: muted,
-                      ),
-              ),
-              if (picked)
-                TextButton(
-                  onPressed: saving ? null : () => setState(selection.clear),
-                  child: const Text('Clear'),
-                ),
-              if (s.marked.count > 0)
-                TextButton(
-                  onPressed: review,
-                  child: Text('Review marked (${s.marked.count})'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (picked)
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 54),
-                    ),
-                    onPressed: saving ? null : () => apply(s, Decision.keep),
-                    child: const Text('Keep'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: MainButton(
-                    'Mark',
-                    saving ? null : () => apply(s, Decision.trash),
-                    danger: true,
-                  ),
-                ),
-              ],
-            )
-          else
-            MainButton(
-              'Mark all extra copies',
-              saving || extras.isEmpty ? null : () => markExtras(s, extras),
-              icon: LucideIcons.copyCheck,
-            ),
-        ],
-      ),
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(siftProvider);
+    return ListenableBuilder(
+      listenable: scan,
+      builder: (context, _) {
+        gather(s);
+        return page(context, s);
+      },
     );
   }
 
-  static String tallyCopies(int n) => '$n extra cop${n == 1 ? "y" : "ies"}';
+  Widget page(BuildContext context, Sift s) {
+    final c = context.ink;
+    final number = NumberFormat.decimalPattern();
+    final busy = scan.busy(mode), failed = scan.failed(mode);
+    final chosen = pills[pill];
+    // What the capsule lets through, and then the pill.
+    final open = everything
+        ? sets
+        : exact
+        ? [
+            for (final e in sets)
+              if (extras(s, e).isNotEmpty) e,
+          ]
+        : [
+            for (final e in sets)
+              if (e.items.any((m) => fresh(s, m))) e,
+          ];
+    final flat = paired || open.isEmpty
+        ? const <Media>[]
+        : [
+            for (final m in open.single.items)
+              if (everything || fresh(s, m)) m,
+          ];
+    final shown = [
+      for (final e in open)
+        if (fits(chosen, e)) e,
+    ];
+    if (chosen == 'Largest') shown.sort((a, b) => b.size.compareTo(a.size));
+    final sheet = [
+      for (final m in flat)
+        if (holds(chosen, m)) m,
+    ];
+    final keys = paired
+        ? {for (final e in shown) ...e.keys}
+        : {for (final m in sheet) m.key};
+    int count(String pill) => paired
+        ? open.where((e) => fits(pill, e)).length
+        : flat.where((m) => holds(pill, m)).length;
 
-  Widget duplicates(Sift s, List<Media> group, int index, String groupId) {
-    final best = original(s, group);
-    final extras = extraCopies(s, group);
-    final savings = MediaTotals(group.where((m) => m != best));
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-      child: Panel(
-        padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Set ${index + 1} · ${group.length} identical',
-                    style: style(16, 650),
-                  ),
-                ),
-                Pill(savings.weight, lime: true),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 124 + MediaQuery.textScalerOf(context).scale(16),
-              child: ListView.separated(
-                key: PageStorageKey(groupId),
-                scrollDirection: Axis.horizontal,
-                itemCount: group.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => copy(s, group[i], group[i] == best),
+    final total = sets.fold(0, (n, e) {
+      if (!paired) return n + e.size;
+      // One of each set could stay, as on the Clean page.
+      final most = e.items.fold(0, (n, m) => m.size > n ? m.size : n);
+      return n + e.size - most;
+    });
+    final items = sets.fold(0, (n, e) => n + e.items.length);
+    final detail = switch (mode) {
+      SmartMode.duplicates =>
+        'Tap to mark · ${tally(sets.length, 'exact set')}',
+      SmartMode.similar =>
+        'Tap to mark · ${tally(sets.length, 'lookalike set')}',
+      SmartMode.blur => 'Tap to mark · ${tally(items, 'blurry shot')}',
+      SmartMode.screenshots =>
+        '${tally(items, 'item')} · ${number.format(sets.fold(0, (n, e) => n + s.reviewedIn(e.items)))} reviewed',
+    };
+    final status = [
+      if (scan.error != null)
+        scan.error!
+      else if (busy)
+        'Scanning on this device…',
+      if (failed > 0) '${number.format(failed)} unavailable',
+    ].join(' · ');
+
+    final marking = mode != SmartMode.screenshots || picking || picked;
+    final clears = mode == SmartMode.blur
+        ? keys.isNotEmpty && keys.every(selection.contains)
+        : picked;
+    final (action, onAction) = mode == SmartMode.screenshots
+        ? marking
+              ? (
+                  'Cancel',
+                  () => setState(() {
+                    picking = false;
+                    selection.clear();
+                  }),
+                )
+              : ('Select', () => setState(() => picking = true))
+        : clears
+        ? ('Clear', () => setState(selection.clear))
+        : ('Select all', () => pickAll(s, keys));
+
+    return Scaffold(
+      extendBody: true,
+      appBar: quietBar(
+        context,
+        name,
+        action: keys.isEmpty && !picked ? null : action,
+        onAction: saving ? null : onAction,
+      ),
+      bottomNavigationBar: dock(s, shown, sheet, chosen),
+      body: Builder(
+        // Inside the scaffold, where padding includes the floating pills.
+        builder: (context) => CustomScrollView(
+          key: PageStorageKey(mode),
+          slivers: [
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 2,
+                child: busy
+                    ? const LinearProgressIndicator(minHeight: 2)
+                    : null,
               ),
             ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: context.ink.dangerText,
-                        backgroundColor: context.ink.blush,
-                        disabledBackgroundColor: context.ink.soft,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        minimumSize: const Size(48, 40),
-                      ),
-                      onPressed: saving || extras.isEmpty
-                          ? null
-                          : () => markExtras(s, extras),
-                      icon: const Icon(LucideIcons.trash2, size: 16),
-                      label: Text(
-                        extras.isEmpty
-                            ? 'No extras'
-                            : 'Mark ${extras.length} extra${extras.length == 1 ? "" : "s"}',
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          BigFigure(sets.isEmpty && busy ? '…' : bytes(total)),
+                          const SizedBox(height: 2),
+                          Text(
+                            detail,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(13, 450, c.muted).tabular,
+                          ),
+                        ],
                       ),
                     ),
-                  ),
+                    space,
+                    MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.3,
+                      child: Segments(
+                        [exact ? 'Extras' : 'Unreviewed', 'All'],
+                        everything ? 1 : 0,
+                        (i) => setState(() => everything = i == 1),
+                      ),
+                    ),
+                  ],
                 ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: context.ink.muted,
-                  ),
-                  onPressed: saving
-                      ? null
-                      : () => setState(() {
-                          final keys = group.map((m) => m.key);
-                          if (keys.every(selection.contains)) {
-                            selection.removeAll(keys);
-                          } else {
-                            selection.addAll(keys);
-                          }
-                        }),
-                  child: const Text('Toggle all'),
+              ),
+            ),
+            if (status.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                  child: Text(status, style: style(13, 450, c.muted).tabular),
                 ),
-              ],
+              ),
+            SliverToBoxAdapter(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
+                child: Row(
+                  children: [
+                    for (final (i, label) in pills.indexed) ...[
+                      FilterPill(
+                        label,
+                        count: label == 'Largest' ? null : count(label),
+                        strong: true,
+                        selected: i == pill,
+                        onTap: () => setState(() => pill = i),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            if (keys.isEmpty)
+              SliverToBoxAdapter(
+                child: busy && sets.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          'Matches will appear here as they’re found.',
+                          style: style(14, 450, c.muted),
+                        ),
+                      )
+                    : sets.isEmpty
+                    ? const Message(
+                        'No matches',
+                        'No more suggestions in the accessible gallery.',
+                        icon: LucideIcons.check,
+                      )
+                    : Message(
+                        'Nothing here',
+                        everything
+                            ? 'Try another filter.'
+                            : 'Choose All to see items you have already reviewed.',
+                        icon: LucideIcons.check,
+                      ),
+              )
+            else if (paired)
+              SliverList.builder(
+                itemCount: shown.length,
+                itemBuilder: (context, i) =>
+                    group(context, s, shown[i], i, divided: i > 0),
+              )
+            else
+              ...months(context, s, sheet, marking),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: MediaQuery.paddingOf(context).bottom + 20,
+              ),
             ),
           ],
         ),
@@ -412,138 +436,324 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     );
   }
 
-  void pick(Media m) => setState(() {
-    if (!selection.remove(m.key)) selection.add(m.key);
-  });
+  bool get picked => selection.isNotEmpty;
 
-  Widget copy(Sift s, Media m, bool best) {
-    final c = context.ink;
-    final picked = selection.contains(m.key);
-    final (label, fill, ink) = picked
-        ? ('Selected', c.coral, c.contrast)
-        : best
-        ? ('Original', c.lime, c.contrast)
-        : (rank(s, m) > 0 ? 'Kept' : 'Copy', c.scrim, c.onMedia.text);
-    return SizedBox(
-      width: 118,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget? dock(Sift s, List<_Set> shown, List<Media> sheet, String chosen) {
+    final Widget row;
+    final ready = !saving;
+    final unseen = sheet.where((m) => fresh(s, m)).toList();
+    // Takes everything it names, whatever the usual session size is.
+    void sift() {
+      final all = chosen == 'All';
+      final (label, feed) = mode == SmartMode.blur
+          ? (all ? blurFeed : chosen, all ? blurFeed : null)
+          : (all ? 'Screenshots' : chosen, all ? null : chosen);
+      begin(context, s, label, unseen, limit: 0, feed: feed);
+    }
+
+    void compare() => battle(
+      s,
+      shown.where((e) => !e.keys.any(selection.contains)).firstOrNull ??
+          shown.first,
+    );
+    if (picked) {
+      final totals = MediaTotals(
+        selection.map((k) => s.byKey[k]).whereType<Media>(),
+      );
+      final count = NumberFormat.decimalPattern().format(totals.count);
+      final (side, onSide) = switch (mode) {
+        SmartMode.duplicates => ('Keep 1 each', () => keepOne(s, shown)),
+        SmartMode.similar => ('Compare', compare),
+        _ => ('Sift', sift),
+      };
+      final able = ready && (paired ? shown.isNotEmpty : unseen.isNotEmpty);
+      row = Row(
+        key: const ValueKey('marked'),
         children: [
-          SizedBox.square(
-            dimension: 118,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Semantics(
-                  button: true,
-                  label: 'Preview ${m.title}',
-                  child: GestureDetector(
-                    onTap: () => preview(context, m),
-                    child: MediaHero(m, child: MediaTile(m, radius: 14)),
-                  ),
-                ),
-                IgnorePointer(
-                  child: AnimatedContainer(
-                    duration: context.time(Motion.filter),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        width: 2,
-                        color: c.coral.withValues(alpha: picked ? 1 : 0),
-                      ),
-                    ),
-                  ),
-                ),
-                if (s.favourites.contains(m.key))
-                  Positioned(
-                    right: 7,
-                    bottom: 7,
-                    child: Icon(
-                      Icons.favorite,
-                      size: 17,
-                      color: c.onMedia.gold,
-                      semanticLabel: 'Favourite',
-                    ),
-                  ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  child: Semantics(
-                    button: true,
-                    selected: picked,
-                    label: '$label, ${m.title}',
-                    excludeSemantics: true,
-                    onTap: saving ? null : () => pick(m),
-                    child: GestureDetector(
-                      key: ValueKey('pick-${m.key}'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: saving ? null : () => pick(m),
-                      child: SizedBox(
-                        height: 48,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(7, 7, 14, 0),
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            widthFactor: 1,
-                            child: AnimatedContainer(
-                              duration: context.time(Motion.badge),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: fill,
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (!best || picked) ...[
-                                    Icon(
-                                      picked
-                                          ? LucideIcons.check
-                                          : LucideIcons.circle,
-                                      size: 12,
-                                      color: ink,
-                                    ),
-                                    const SizedBox(width: 4),
-                                  ],
-                                  Text(label, style: style(11, 680, ink)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Expanded(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.topLeft,
-              child: Text(
-                '${m.weight} · ${DateFormat.yMd().format(m.date)}',
-                style: style(12, 480, c.muted),
+          if (mode != SmartMode.screenshots) ...[
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * .38,
               ),
+              child: DockPill(side, able ? onSide : null, tone: PillTone.plain),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: DockPill(
+              totals.size == 0
+                  ? 'Delete $count'
+                  : 'Delete $count · ${bytes(totals.size)}',
+              ready ? () => delete(s) : null,
+              tone: PillTone.danger,
             ),
           ),
         ],
+      );
+    } else {
+      final more = NumberFormat.decimalPattern().format(unseen.length);
+      final plural = unseen.length == 1 ? '' : 's';
+      final (label, onTap, arrow) = switch (mode) {
+        SmartMode.duplicates when shown.any((e) => extras(s, e).isNotEmpty) => (
+          'Keep 1 each',
+          () => keepOne(s, shown),
+          false,
+        ),
+        SmartMode.similar when shown.isNotEmpty => ('Compare', compare, false),
+        SmartMode.blur when unseen.isNotEmpty => (
+          'Sift $more photo$plural',
+          sift,
+          true,
+        ),
+        SmartMode.screenshots when unseen.isNotEmpty => (
+          'Sift $more screenshot$plural',
+          sift,
+          true,
+        ),
+        _ => (null, null, false),
+      };
+      if (label == null) return null;
+      row = Center(
+        key: const ValueKey('next'),
+        heightFactor: 1,
+        child: DockPill(label, ready ? onTap : null, arrow: arrow),
+      );
+    }
+    return FloatingDock(
+      child: AnimatedSwitcher(
+        duration: context.time(Motion.filter),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: row,
       ),
     );
   }
 
-  Future<void> battle(BuildContext context, Sift s, List<Media> group) async {
+  // Copies or lookalikes on the open page: a pair side by side, or threes.
+  Widget group(
+    BuildContext context,
+    Sift s,
+    _Set set,
+    int index, {
+    required bool divided,
+  }) {
+    final c = context.ink;
+    final items = set.items;
+    final all = set.keys.every(selection.contains);
+    final pair = items.length == 2;
+    final folded = items.length > 3 && !opened.contains(set.id);
+    final visible = folded ? items.take(3).toList() : items;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (divided) const Divider(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text.rich(
+                    TextSpan(
+                      text:
+                          'Set ${index + 1} · ${items.length} ${exact ? "identical" : "similar"}',
+                      children: [
+                        if (set.size > 0)
+                          TextSpan(
+                            text: '  ${bytes(set.size)}',
+                            style: style(13, 450, c.muted),
+                          ),
+                      ],
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: style(15, 620, c.text).tabular,
+                  ),
+                ),
+              ),
+              if (exact)
+                QuietAction(
+                  'Keep 1',
+                  saving || extras(s, set).isEmpty
+                      ? null
+                      : () => keepOne(s, [set]),
+                  size: 13.5,
+                )
+              else
+                QuietAction(
+                  'Compare',
+                  saving ? null : () => battle(s, set),
+                  size: 13.5,
+                ),
+              ExcludeSemantics(
+                child: Text('·', style: style(13, 500, c.muted)),
+              ),
+              const SizedBox(width: 4),
+              _AllPill(
+                all,
+                saving ? null : () => pickAll(s, set.keys),
+                key: ValueKey('all-${set.id}'),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final columns = pair ? 2 : 3;
+              const between = 10.0;
+              final width = (box.maxWidth - between * (columns - 1)) / columns;
+              return Wrap(
+                spacing: between,
+                runSpacing: between,
+                children: [
+                  for (final (i, m) in visible.indexed)
+                    SizedBox(
+                      width: width,
+                      height: pair ? width : width / .75,
+                      child: _Shot(
+                        m,
+                        key: ValueKey('shot-${m.key}'),
+                        picked: selection.contains(m.key),
+                        size: pair ? 560 : 320,
+                        tag: tag(s, m, i),
+                        more: folded && i == 2 ? items.length - 3 : 0,
+                        onTap: folded && i == 2
+                            ? () => setState(() => opened.add(set.id))
+                            : () => pick(s, m),
+                        onZoom: () => preview(
+                          context,
+                          m,
+                          size: pair ? 560 : 320,
+                          items: items,
+                          initialIndex: i,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  String? tag(Sift s, Media m, int i) => s.favourites.contains(m.key)
+      ? 'Favourite'
+      : i > 0 && rank(s, m) > 0
+      ? 'Kept'
+      : m.video
+      ? clock(m.asset.duration)
+      : exact
+      ? (i == 0 ? 'Original' : 'Copy')
+      : i == 0
+      ? 'Best'
+      : null;
+
+  // A contact sheet of tall thumbnails under each month.
+  List<Widget> months(
+    BuildContext context,
+    Sift s,
+    List<Media> sheet,
+    bool marking,
+  ) {
+    final c = context.ink;
+    final result = <Widget>[];
+    for (int start = 0; start < sheet.length;) {
+      final month = sheet[start].month;
+      int end = start;
+      while (end < sheet.length && sheet[end].month == month) {
+        end++;
+      }
+      final from = start, items = sheet.sublist(start, end);
+      final keys = [for (final m in items) m.key];
+      result
+        ..add(
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 12, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text.rich(
+                        TextSpan(
+                          text: DateFormat.yMMMM().format(items.first.date),
+                          children: [
+                            TextSpan(
+                              text:
+                                  '  ${NumberFormat.decimalPattern().format(items.length)}',
+                              style: style(13, 450, c.muted),
+                            ),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(16, 620, c.text).tabular,
+                      ),
+                    ),
+                  ),
+                  QuietAction(
+                    keys.every(selection.contains)
+                        ? 'Deselect'
+                        : 'Select month',
+                    saving ? null : () => pickAll(s, keys),
+                    size: 13.5,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        )
+        ..add(
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+            sliver: SliverGrid.builder(
+              itemCount: items.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+                childAspectRatio: mode == SmartMode.blur ? .66 : .62,
+              ),
+              itemBuilder: (context, i) {
+                final m = items[i];
+                void zoom() =>
+                    preview(context, m, items: sheet, initialIndex: from + i);
+                return _Shot(
+                  m,
+                  key: ValueKey('shot-${m.key}'),
+                  picked: selection.contains(m.key),
+                  marking: marking,
+                  tag: s.favourites.contains(m.key) ? 'Favourite' : null,
+                  onTap: marking ? () => pick(s, m) : zoom,
+                  onHold: () => pick(s, m),
+                  onZoom: marking ? zoom : null,
+                );
+              },
+            ),
+          ),
+        );
+      start = end;
+    }
+    return result;
+  }
+
+  // Side by side, two at a time. Choosing one marks the other here, so nothing
+  // is queued until Delete.
+  Future<void> battle(Sift s, _Set set) async {
+    final group = set.items;
     var winner = group.first;
     for (final challenger in group.skip(1)) {
-      if (!context.mounted) return;
+      if (!mounted) return;
       final pair = [winner, challenger];
       final choice = await showModalBottomSheet<int>(
         context: context,
+        useRootNavigator: true,
         useSafeArea: true,
         isScrollControlled: true,
         sheetAnimationStyle: context.transition,
@@ -556,7 +766,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                 Text('Which one stays?', style: style(24, 720)),
                 gap,
                 Text(
-                  'Tap a photo to zoom. Choosing one marks the other for deletion review.',
+                  'Tap a photo to zoom. Choosing one marks the other.',
                   textAlign: TextAlign.center,
                   style: style(14, 450, c.ink.muted),
                 ),
@@ -568,58 +778,57 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Panel(
-                            padding: const EdgeInsets.all(10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                GestureDetector(
-                                  onTap: () => preview(c, pair[i], size: 740),
-                                  child: AspectRatio(
-                                    aspectRatio: .8,
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        MediaTile(
-                                          pair[i],
-                                          size: 740,
-                                          radius: 14,
-                                        ),
-                                        if (s.favourites.contains(pair[i].key))
-                                          Positioned(
-                                            right: 6,
-                                            top: 6,
-                                            child: CircleAvatar(
-                                              radius: 15,
-                                              backgroundColor: c.ink.scrim,
-                                              child: Icon(
-                                                Icons.favorite,
-                                                size: 18,
-                                                color: c.ink.onMedia.gold,
-                                              ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              GestureDetector(
+                                onTap: () => preview(
+                                  c,
+                                  pair[i],
+                                  size: 740,
+                                  items: pair,
+                                  initialIndex: i,
+                                ),
+                                child: AspectRatio(
+                                  aspectRatio: .8,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      MediaTile(pair[i], size: 740, radius: 14),
+                                      if (s.favourites.contains(pair[i].key))
+                                        Positioned(
+                                          right: 6,
+                                          top: 6,
+                                          child: CircleAvatar(
+                                            radius: 15,
+                                            backgroundColor: c.ink.scrim,
+                                            child: Icon(
+                                              Icons.favorite,
+                                              size: 18,
+                                              color: c.ink.onMedia.gold,
                                             ),
                                           ),
-                                      ],
-                                    ),
+                                        ),
+                                    ],
                                   ),
                                 ),
-                                gap,
-                                Text(
-                                  pair[i].title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  pair[i].weight,
-                                  style: style(13, 500, c.ink.muted),
-                                ),
-                                gap,
-                                MainButton(
-                                  'Keep this',
-                                  () => Navigator.pop(c, i),
-                                ),
-                              ],
-                            ),
+                              ),
+                              gap,
+                              Text(
+                                pair[i].title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                pair[i].weight,
+                                style: style(13, 500, c.ink.muted),
+                              ),
+                              gap,
+                              MainButton(
+                                'Keep this',
+                                () => Navigator.pop(c, i),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -637,12 +846,229 @@ class _SmartPageState extends ConsumerState<SmartPage> {
         ),
       );
       if (choice == null) return;
-      Decision keep(Media m) => Decision.keep;
-      await s.decide({
-        for (int i = 0; i < 2; i++)
-          pair[i]: choice == 2 || choice == i ? keep(pair[i]) : Decision.trash,
-      });
+      if (!mounted) return;
+      if (choice == 2) {
+        setState(() => selection.removeAll(pair.map((m) => m.key)));
+        await s.decide({for (final m in pair) m: Decision.keep});
+      } else {
+        setState(() {
+          selection
+            ..remove(pair[choice].key)
+            ..add(pair[1 - choice].key);
+        });
+      }
       if (choice == 1) winner = challenger;
     }
+  }
+}
+
+// Marks a whole set, and says so once it has.
+class _AllPill extends StatelessWidget {
+  const _AllPill(this.active, this.onTap, {super.key});
+  final bool active;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final ink = active ? c.dangerText : c.text;
+    return Semantics(
+      button: true,
+      selected: active,
+      label: 'Mark all in this set',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.4,
+              child: AnimatedContainer(
+                duration: context.time(Motion.filter),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 5,
+                ),
+                decoration: ShapeDecoration(
+                  shape: const StadiumBorder(),
+                  color: active ? c.blush : c.well,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (active) ...[
+                      Icon(LucideIcons.check, size: 13, color: ink),
+                      const SizedBox(width: 4),
+                    ],
+                    Text('All', maxLines: 1, style: style(13, 620, ink)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// A thumbnail that marks on tap: it draws in by five percent and takes a white
+// check. The corner button looks closer without changing the mark.
+class _Shot extends StatelessWidget {
+  const _Shot(
+    this.item, {
+    super.key,
+    required this.picked,
+    required this.onTap,
+    this.onHold,
+    this.onZoom,
+    this.marking = true,
+    this.tag,
+    this.more = 0,
+    this.size = 320,
+  });
+  final Media item;
+  final bool picked, marking;
+  final VoidCallback onTap;
+  final VoidCallback? onHold, onZoom;
+  final String? tag;
+  // How many of the set are hidden behind this one.
+  final int more, size;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final corners = BorderRadius.circular(12);
+    return Semantics(
+      button: true,
+      selected: marking ? picked : null,
+      label: more > 0 ? 'Show $more more' : [?tag, item.title].join(', '),
+      onTap: onTap,
+      onLongPress: onHold,
+      container: true,
+      explicitChildNodes: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: c.mat, borderRadius: corners),
+        child: AnimatedScale(
+          scale: picked ? .95 : 1,
+          duration: context.time(Motion.filter),
+          curve: Curves.easeOutCubic,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                excludeFromSemantics: true,
+                onTap: onTap,
+                onLongPress: onHold,
+                child: MediaHero(
+                  item,
+                  child: MediaTile(
+                    item,
+                    size: size,
+                    radius: 12,
+                    duration: false,
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: corners,
+                    border: Border.all(color: c.line),
+                    color: more > 0 ? c.scrim : null,
+                  ),
+                ),
+              ),
+              if (more > 0)
+                IgnorePointer(
+                  child: Center(
+                    child: Text(
+                      '+$more',
+                      textScaler: TextScaler.noScaling,
+                      style: style(18, 650, c.pick).tabular,
+                    ),
+                  ),
+                ),
+              if (tag != null && more == 0)
+                Positioned(
+                  left: 8,
+                  right: 38,
+                  bottom: 8,
+                  child: IgnorePointer(
+                    child: ExcludeSemantics(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        heightFactor: 1,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              shape: const StadiumBorder(),
+                              color: c.scrim,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                tag!,
+                                maxLines: 1,
+                                textScaler: TextScaler.noScaling,
+                                style: style(11, 620, c.pick).tabular,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (marking)
+                Positioned(
+                  top: 7,
+                  right: 7,
+                  child: IgnorePointer(child: PickMark(picked)),
+                ),
+              if (onZoom != null && more == 0)
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Semantics(
+                    button: true,
+                    label: 'View ${item.title} full screen',
+                    onTap: onZoom,
+                    child: GestureDetector(
+                      key: ValueKey('zoom-${item.key}'),
+                      behavior: HitTestBehavior.opaque,
+                      excludeFromSemantics: true,
+                      onTap: onZoom,
+                      child: SizedBox.square(
+                        dimension: 44,
+                        child: Align(
+                          alignment: const Alignment(.6, .6),
+                          child: CircleAvatar(
+                            radius: 12,
+                            backgroundColor: c.scrim,
+                            child: Icon(
+                              LucideIcons.maximize2,
+                              size: 12,
+                              color: c.pick,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

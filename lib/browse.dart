@@ -244,6 +244,44 @@ class _LivingStageState extends State<_LivingStage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (context.still) deal.value = 1;
+    prepare();
+  }
+
+  @override
+  void didUpdateWidget(_LivingStage old) {
+    super.didUpdateWidget(old);
+    prepare();
+  }
+
+  // Everything the stage can show, worked out once for each change to the
+  // gallery. Choosing a tab only reads it.
+  List<_Slot> all = const [];
+  Object? prepared;
+  void prepare() {
+    final now = (s, s.version, dayKey(DateTime.now()));
+    if (prepared == now) return;
+    prepared = now;
+    all = offers();
+    warm();
+  }
+
+  // Decodes every tab's photos before it is chosen, so a hand is never dealt
+  // while its pictures are still loading.
+  String warmed = '';
+  void warm() {
+    final cards = {
+      for (final slot in all)
+        for (final m in slot.cards) m.scanKey: m,
+    };
+    final id = cards.keys.join(' ');
+    if (warmed == id) return;
+    warmed = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || warmed != id) return;
+      for (final m in cards.values) {
+        precacheImage(Thumbnail(m, _Hand.side), context, onError: (_, _) {});
+      }
+    });
   }
 
   @override
@@ -416,13 +454,11 @@ class _LivingStageState extends State<_LivingStage>
     return result;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final c = context.ink;
+  List<_Slot> offers() {
     final empty = s.media.isEmpty;
     final finished = !empty && s.unfinished.isEmpty && !s.media.any(s.isOpen);
     final marked = s.marked.count;
-    final all = empty
+    return empty
         ? const [
             _Slot(
               act: _Act.now,
@@ -451,6 +487,12 @@ class _LivingStageState extends State<_LivingStage>
             ),
           ]
         : slots();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final empty = s.media.isEmpty;
     final now = all.where((e) => e.act == act).firstOrNull ?? all.first;
     // A tab can go away while it is chosen, when the gallery changes.
     act = now.act;
@@ -630,35 +672,40 @@ class _Hand extends StatelessWidget {
   // The first hand fans out from behind the front card.
   final bool first;
   final Size size;
+  // Pixels each photo is decoded at, here and when warming the next hand.
+  static const side = 640;
 
+  // Painted once. The deal only moves the finished layer.
   Widget card(BuildContext context, Media? m) {
     final c = context.ink;
-    return Container(
-      width: size.width,
-      height: size.height,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        color: c.well,
-        boxShadow: c == InkSet.dark
+    return RepaintBoundary(
+      child: Container(
+        width: size.width,
+        height: size.height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(22),
+          color: c.well,
+          boxShadow: c == InkSet.dark
+              ? null
+              : [
+                  BoxShadow(
+                    color: c.scrim.withValues(alpha: .1),
+                    offset: const Offset(0, 6),
+                    blurRadius: 18,
+                  ),
+                ],
+        ),
+        // Keeps dark photos apart where they overlap.
+        foregroundDecoration: c == InkSet.dark
+            ? BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: c.line),
+              )
+            : null,
+        child: m == null
             ? null
-            : [
-                BoxShadow(
-                  color: c.scrim.withValues(alpha: .1),
-                  offset: const Offset(0, 6),
-                  blurRadius: 18,
-                ),
-              ],
+            : MediaTile(m, size: side, radius: 22, duration: false),
       ),
-      // Keeps dark photos apart where they overlap.
-      foregroundDecoration: c == InkSet.dark
-          ? BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: c.line),
-            )
-          : null,
-      child: m == null
-          ? null
-          : MediaTile(m, size: 640, radius: 22, duration: false),
     );
   }
 
@@ -875,62 +922,134 @@ class _GoState extends State<_Go> {
   }
 }
 
+// A month or year as a square photo, with how much of it has been reviewed.
 class GroupTile extends StatelessWidget {
-  const GroupTile(
-    this.items,
-    this.s, {
-    super.key,
-    this.title,
-    this.onTap,
-    this.limit,
-  });
+  const GroupTile(this.items, this.s, {super.key, required this.title});
   final List<Media> items;
   final Sift s;
-  final String? title;
-  final VoidCallback? onTap;
-  final int? limit;
+  final String title;
+
+  // Room under the photo for the name and its progress.
+  static double below(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    return 8 +
+        ((scaler.scale(15) + scaler.scale(13)) * 1.28 + 4).ceilToDouble();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final name = title ?? DateFormat.yMMMM().format(items.first.date);
+    final c = context.ink;
     final n = s.reviewedIn(items);
+    final number = NumberFormat.decimalPattern();
+    // Sessions are named in full, so one started from Home is found again.
+    final name = title.length == 4
+        ? title
+        : DateFormat.yMMMM().format(items.first.date);
     final resume = s.unfinished.any((r) => r.label == name);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-      child: Panel(
-        padding: EdgeInsets.zero,
-        onTap: onTap ?? () => begin(context, s, name, items, limit: limit),
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 9,
+    final done = n == items.length;
+    final progress =
+        '${resume ? "Resume · " : ""}${number.format(n)} of ${number.format(items.length)}';
+    void open() => begin(context, s, name, items);
+    return Semantics(
+      button: true,
+      label: '$name, $progress reviewed',
+      onTap: open,
+      excludeSemantics: true,
+      child: Press(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: open,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AspectRatio(
+                aspectRatio: 1,
+                child: Container(
+                  foregroundDecoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.line),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      MediaTile(
+                        items.first,
+                        size: 560,
+                        radius: 16,
+                        duration: false,
+                      ),
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: ReviewedRing(n, items.length),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style(15, 620, c.text),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                done ? 'All reviewed' : progress,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style(13, 450, c.muted).tabular,
+              ),
+            ],
           ),
-          minVerticalPadding: 4,
-          horizontalTitleGap: 12,
-          leading: SizedBox.square(
-            dimension: 56,
-            child: items.isEmpty
-                ? Icon(LucideIcons.images, color: context.ink.muted)
-                : MediaTile(items.first, radius: 11, duration: false),
-          ),
-          title: Text(name, style: style(16, 630, context.ink.text)),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              '${resume ? "Resume  ·  " : ""}$n / ${items.length} reviewed',
+        ),
+      ),
+    );
+  }
+}
+
+// Reviewed photos as a thin ring on a dark disc, readable over any picture.
+class ReviewedRing extends StatelessWidget {
+  const ReviewedRing(this.reviewed, this.total, {super.key});
+  final int reviewed, total;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final done = total > 0 && reviewed >= total;
+    return DecoratedBox(
+      decoration: BoxDecoration(shape: BoxShape.circle, color: c.scrim),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: total == 0 ? 0 : reviewed / total),
+          duration: context.time(Motion.progress),
+          curve: Curves.easeOutCubic,
+          builder: (context, v, child) => CustomPaint(
+            painter: _RingPainter(
+              v,
+              c.pick.withValues(alpha: .28),
+              c.onMedia.lime,
             ),
+            child: child,
           ),
-          trailing: SizedBox.square(
-            dimension: 32,
-            child: n == items.length && n > 0
-                ? CircleAvatar(
-                    backgroundColor: context.ink.lime,
-                    child: Icon(
-                      LucideIcons.check,
-                      color: context.ink.contrast,
-                      size: 20,
+          child: SizedBox.square(
+            dimension: 34,
+            child: Center(
+              child: done
+                  ? Icon(LucideIcons.check, size: 17, color: c.onMedia.lime)
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          NumberFormat.compact().format(reviewed),
+                          textScaler: TextScaler.noScaling,
+                          style: style(12, 650, c.pick).tabular,
+                        ),
+                      ),
                     ),
-                  )
-                : Meter(items.isEmpty ? 0 : n / items.length, ring: true),
+            ),
           ),
         ),
       ),
@@ -1526,6 +1645,8 @@ class _Index extends StatelessWidget {
   }
 }
 
+const _featured = {'Recent', 'Recent photos', 'Large videos'};
+
 class CleanPage extends ConsumerWidget {
   const CleanPage({super.key});
   @override
@@ -1534,7 +1655,10 @@ class CleanPage extends ConsumerWidget {
         ? ref.watch(siftProvider)
         : ref.read(siftProvider);
     final c = context.ink;
-    final photos = s.images;
+    // Recent and Large videos already lead Home and this page.
+    final started = s.unfinished
+        .where((r) => !_featured.contains(r.label))
+        .toList();
     final videos = s.large.where((m) => m.video).toList();
     final years = _years(s.memories);
     return SafeArea(
@@ -1654,10 +1778,10 @@ class CleanPage extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 20),
-          if (s.unfinished.isNotEmpty) ...[
+          if (started.isNotEmpty) ...[
             const _QuietHead('In progress'),
             _Index([
-              for (final r in s.unfinished)
+              for (final r in started)
                 (
                   icon: LucideIcons.play,
                   label: r.label,
@@ -1682,11 +1806,6 @@ class CleanPage extends ConsumerWidget {
                     LucideIcons.calendarRange,
                     'Yearly',
                     () => context.push('/months', extra: true),
-                  ),
-                  (
-                    LucideIcons.image,
-                    'Recent',
-                    () => begin(context, s, 'Recent photos', photos),
                   ),
                 ].indexed) ...[
                   if (i > 0) const SizedBox(width: 8),
@@ -1814,15 +1933,17 @@ class _MonthsPageState extends ConsumerState<MonthsPage> {
     }).toList()..sort((a, b) => oldest ? a.compareTo(b) : b.compareTo(a));
     return Scaffold(
       appBar: AppBar(
-        leading: backControl(context),
+        leading: backControl(context, quiet: true),
         title: Text(widget.yearly ? 'Years' : 'Months'),
         actions: [
           RoundButton(
+            quiet: true,
             tooltip: oldest ? 'Newest first' : 'Oldest first',
             icon: Icon(oldest ? LucideIcons.arrowUp : LucideIcons.arrowDown),
             onPressed: () => setState(() => oldest = !oldest),
           ),
           RoundButton(
+            quiet: true,
             dot: filter != 0,
             tooltip: 'Filter progress',
             icon: Icon(
@@ -1843,22 +1964,72 @@ class _MonthsPageState extends ConsumerState<MonthsPage> {
       body: SafeArea(
         child: keys.isEmpty
             ? const Message('No matches', 'Try changing the filter.')
-            : ListView.builder(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                itemCount: keys.length,
-                itemBuilder: (context, i) {
-                  final k = keys[i];
-                  final year = k.substring(0, 4);
-                  return Column(
-                    children: [
-                      if (!widget.yearly &&
-                          (i == 0 || !keys[i - 1].startsWith(year)))
-                        Heading(year),
-                      GroupTile(
-                        groups[k]!,
-                        s,
-                        title: widget.yearly ? year : null,
-                      ),
+            : LayoutBuilder(
+                builder: (context, box) {
+                  final columns = math.max(2, box.maxWidth ~/ 240);
+                  final cell =
+                      (box.maxWidth - 40 - 12 * (columns - 1)) / columns;
+                  final years = <String, List<String>>{};
+                  for (final k in keys) {
+                    (years[widget.yearly ? '' : k.substring(0, 4)] ??= []).add(
+                      k,
+                    );
+                  }
+                  return CustomScrollView(
+                    slivers: [
+                      for (final MapEntry(key: year, value: list)
+                          in years.entries) ...[
+                        SliverToBoxAdapter(
+                          child: year.isEmpty
+                              ? const SizedBox(height: 12)
+                              : Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    8,
+                                    20,
+                                    8,
+                                  ),
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      year,
+                                      style: style(
+                                        16,
+                                        650,
+                                        context.ink.text,
+                                      ).tabular,
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                          sliver: SliverGrid.builder(
+                            itemCount: list.length,
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: columns,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 16,
+                                  mainAxisExtent:
+                                      cell + GroupTile.below(context),
+                                ),
+                            itemBuilder: (context, i) {
+                              final items = groups[list[i]]!;
+                              return GroupTile(
+                                items,
+                                s,
+                                key: ValueKey(list[i]),
+                                title: widget.yearly
+                                    ? list[i]
+                                    : DateFormat.MMMM().format(
+                                        items.first.date,
+                                      ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                     ],
                   );
                 },

@@ -1169,9 +1169,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
             ),
             const SizedBox(width: 8),
             SizedBox(
-              width: 168,
+              width: 88,
               child: SlideSwitch(
-                const ['Dynamic', 'Square'],
+                const ['Dynamic masonry layout', 'Square grid layout'],
                 // Moves at once, ahead of the photos.
                 (moving == null ? plan : blend.to).free ? 0 : 1,
                 (i) => arrange(s, i == 0),
@@ -1180,7 +1180,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                   Icon(LucideIcons.layoutGrid),
                 ],
                 height: 32,
-                size: 12.5,
+                size: 15,
+                iconsOnly: true,
                 hint: 'Tap again to change the number of columns',
               ),
             ),
@@ -1285,7 +1286,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                       ? null
                       : picking
                       ? toggle(m)
-                      : preview(context, m, size: side),
+                      : preview(
+                          context,
+                          m,
+                          size: side,
+                          items: items,
+                          initialIndex: i,
+                        ),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [

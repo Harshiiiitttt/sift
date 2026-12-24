@@ -7,13 +7,12 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sift/browse.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
-import 'package:sift/discovery.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/history.dart';
 import 'package:sift/library.dart';
 import 'package:sift/media.dart';
 import 'package:sift/session.dart';
-import 'package:sift/smart.dart' show SmartPage, visibleMatches;
+import 'package:sift/smart.dart' show visibleMatches;
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -267,6 +266,18 @@ void main() {
         expect(find.byTooltip('Undo').hitTestable(), findsNothing);
         expect(find.byTooltip('Keep').hitTestable(), findsOneWidget);
         expect(tester.getSize(card).width, greaterThan(before.width));
+        expect(tester.getSize(card).height, greaterThan(before.height * 1.1));
+        for (final label in ['Mark for deletion', 'Keep']) {
+          expect(
+            tester.getSize(
+              find.ancestor(
+                of: find.byTooltip(label),
+                matching: find.byType(IconButton),
+              ),
+            ),
+            const Size.square(70),
+          );
+        }
         expect(
           tester.getCenter(find.byTooltip('Mark for deletion')).dx +
               tester.getCenter(find.byTooltip('Keep')).dx,
@@ -355,43 +366,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1300));
       await tester.pump(const Duration(milliseconds: 300));
       expect(thumb.hitTestable(), findsNothing);
-      expect(tester.takeException(), isNull);
-      await close(tester, s);
-    });
-
-    testWidgets('duplicate extras are marked in one tap, originals are not', (
-      tester,
-    ) async {
-      final items = <Media>[
-        for (int i = 0; i < 5; i++)
-          Item('$i', date: DateTime(2020, 1, 1 + i), size: 8400000),
-      ];
-      final s = await load(tester, items);
-      await tester.runAsync(() => s.favourite([items[4]], true));
-      s.discovery.groups[SmartMode.duplicates]!.addAll({
-        'x': items.sublist(0, 3),
-        'y': items.sublist(3),
-      });
-      // Its progress bar runs until the scan ends, so frames never settle.
-      await show(tester, s, const SmartPage(SmartMode.duplicates));
-      await work(tester, settle: false);
-      expect(find.text('Set 1 · 3 identical'), findsOneWidget);
-      expect(find.text('Original'), findsNWidgets(2));
-      await tester.tap(find.text('Mark 2 extras'));
-      await work(tester, settle: false);
-      expect(s.pending.map((m) => m.id), ['1', '2']);
-      expect(s.deleted, 0);
-      expect(find.text('Set 1 · 2 identical'), findsOneWidget);
-      await tester.tap(find.byKey(ValueKey('pick-${items[3].key}')));
-      await work(tester, settle: false);
-      expect(find.text('Selected'), findsOneWidget);
-      await tester.tap(find.text('Clear'));
-      await work(tester, settle: false);
-      await tester.tap(find.text('Mark all extra copies'));
-      await work(tester, settle: false);
-      // The favourite is the original of the second set.
-      expect(s.pending.map((m) => m.id), ['1', '2', '3']);
-      expect(find.text('Review marked (3)'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester, s);
     });

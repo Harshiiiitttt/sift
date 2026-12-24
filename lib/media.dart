@@ -156,21 +156,38 @@ class Playback {
 }
 
 // Pass the thumbnail [size] on screen so the viewer opens with a loaded image.
-// A video starts from [playback], and leaves its last position there.
+// A video starts from [playback], and leaves its last position there. With
+// [items], swiping sideways moves through them, starting at [initialIndex].
 void preview(
   BuildContext context,
   Media item, {
   int size = 320,
   Playback? playback,
+  List<Media>? items,
+  int initialIndex = 0,
 }) {
   final still = context.still;
-  _previewing.value = still ? null : item.key;
+  // The photo that flies home is the one last looked at.
+  String? shown;
+  void show(Media m) {
+    shown = m.key;
+    _previewing.value = still ? null : m.key;
+  }
+
+  show(item);
   final route = PageRouteBuilder<void>(
     opaque: false,
     fullscreenDialog: true,
     transitionDuration: context.time(Motion.photoExpand),
     reverseTransitionDuration: context.time(Motion.photoExpand),
-    pageBuilder: (_, _, _) => Viewer(item, size: size, playback: playback),
+    pageBuilder: (_, _, _) => Viewer(
+      // The list may change under the viewer, so it keeps its own.
+      items == null ? [item] : List.of(items, growable: false),
+      index: items == null ? 0 : initialIndex,
+      size: size,
+      playback: playback,
+      onShow: show,
+    ),
     transitionsBuilder: (_, animation, _, child) => FadeTransition(
       opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
       child: child,
@@ -178,7 +195,7 @@ void preview(
   );
   Navigator.of(context, rootNavigator: true).push(route);
   route.completed.then((_) {
-    if (_previewing.value == item.key) _previewing.value = null;
+    if (_previewing.value == shown) _previewing.value = null;
   });
 }
 
@@ -222,96 +239,59 @@ class FavouriteButton extends ConsumerWidget {
 }
 
 class Viewer extends StatefulWidget {
-  const Viewer(this.item, {super.key, this.size = 320, this.playback});
-  final Media item;
+  const Viewer(
+    this.items, {
+    super.key,
+    this.index = 0,
+    this.size = 320,
+    this.playback,
+    this.onShow,
+  });
+  final List<Media> items;
+  final int index;
   final int size;
+  // For the item it opens on.
   final Playback? playback;
+  final ValueChanged<Media>? onShow;
   @override
   State<Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
-  late final file = widget.item.file();
-  final zoom = PhotoViewScaleStateController();
+class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
+  late int index = widget.index;
+  late final pages = PageController(initialPage: widget.index);
+  Media get item => widget.items[index];
   // Distance dragged towards dismissal, in logical pixels.
   late final pull = AnimationController.unbounded(vsync: this, value: 0);
   final pointers = <int>{};
   VelocityTracker? speed;
-
-  // Double tap brings the tapped spot closer without moving it.
-  final photo = PhotoViewController();
-  final frame = GlobalKey();
-  late final AnimationController closer;
-  @override
-  void initState() {
-    super.initState();
-    closer = AnimationController(vsync: this, duration: Motion.photoExpand)
-      ..addListener(approach);
-  }
-
-  double? fitted;
-  (double, Offset, double, Offset) path = (1, Offset.zero, 1, Offset.zero);
-  Duration? tapTime;
-  Offset tapAt = Offset.zero;
-  bool alone = false;
-
-  void approach() {
-    final (scale, at, toScale, to) = path;
-    final t = Curves.easeOutCubic.transform(closer.value);
-    // The photo view keeps the picture's edges outside the screen.
-    photo.updateMultiple(
-      scale: scale + (toScale - scale) * t,
-      position: Offset.lerp(at, to, t),
-    );
-    if (closer.isCompleted && toScale == fitted) {
-      zoom.setInvisibly(PhotoViewScaleState.initial);
-    }
-  }
-
-  void doubleTap(Offset point) {
-    final area = frame.currentContext?.findRenderObject() as RenderBox?;
-    final scale = photo.scale, fit = fitted;
-    if (area == null || scale == null || fit == null) return;
-    final close = scale > fit * 1.01;
-    final to = close ? fit : fit * 2.5;
-    final from = area.globalToLocal(point) - area.size.center(Offset.zero);
-    path = (
-      scale,
-      photo.position,
-      to,
-      close ? Offset.zero : from - (from - photo.position) * (to / scale),
-    );
-    if (context.still) {
-      closer.value = 1;
-      approach();
-    } else {
-      closer.forward(from: 0);
-    }
-  }
-
-  // Raw pointers again, because the photo view handles its own double tap.
-  void tapped(PointerEvent e) {
-    final last = tapTime;
-    final still =
-        e is PointerUpEvent &&
-        alone &&
-        !dragging &&
-        (e.position - touched).distance < kTouchSlop;
-    tapTime = null;
-    if (!still) return;
-    if (last != null &&
-        e.timeStamp - last < kDoubleTapTimeout &&
-        (e.position - tapAt).distance < kDoubleTapSlop) {
-      doubleTap(e.position);
-    } else {
-      tapTime = e.timeStamp;
-      tapAt = e.position;
-    }
-  }
-
-  Offset touched = Offset.zero;
   Offset origin = Offset.zero;
   bool dragging = false;
+
+  // The page on screen, which handles its own zoom.
+  _PhotoPageState? page;
+  // Sideways swipes belong to the photo while it is zoomed or being pinched,
+  // and to nobody while it is being pulled away.
+  bool locked = false;
+  void lock() {
+    final settled =
+        !pages.hasClients ||
+        ((pages.page ?? index.toDouble()) - index).abs() < .001;
+    final now =
+        dragging || page?.zoomed == true || pointers.length > 1 && settled;
+    if (mounted && now != locked) setState(() => locked = now);
+  }
+
+  void turn(int to) {
+    if (to == index) return;
+    speed = null;
+    setState(() {
+      index = to;
+      page = null;
+    });
+    widget.onShow?.call(item);
+    lock();
+  }
 
   // The page behind shows only during the transition and while dragging.
   // Covering it otherwise saves drawing a whole grid under every zoom frame.
@@ -339,27 +319,23 @@ class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
   void dispose() {
     route?.animation?.removeStatusListener(moved);
     pull.dispose();
-    closer.dispose();
-    photo.dispose();
-    zoom.dispose();
+    pages.dispose();
     super.dispose();
   }
 
   // Raw pointers leave pinch, double tap and zoomed panning to PhotoView.
   void press(PointerDownEvent e) {
     pointers.add(e.pointer);
-    alone = pointers.length == 1;
-    touched = e.position;
-    closer.stop();
-    if (zoom.scaleState == PhotoViewScaleState.initial) fitted = photo.scale;
+    page?.press(e, pointers.length == 1);
     if (pointers.length > 1) {
       speed = null;
       settle();
-    } else if (zoom.scaleState == PhotoViewScaleState.initial) {
+    } else if (page?.zoomed != true) {
       speed = VelocityTracker.withKind(e.kind)
         ..addPosition(e.timeStamp, e.position);
       origin = e.position;
     }
+    lock();
   }
 
   void move(PointerMoveEvent e) {
@@ -373,6 +349,7 @@ class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
         return;
       }
       dragging = true;
+      lock();
       cover(false);
       origin = e.position;
       return;
@@ -382,7 +359,8 @@ class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
 
   void lift(PointerEvent e) {
     pointers.remove(e.pointer);
-    tapped(e);
+    page?.tapped(e, moved: dragging);
+    scheduleMicrotask(lock);
     final fling = speed?.getVelocity().pixelsPerSecond.dy ?? 0;
     speed = null;
     if (!dragging) return;
@@ -410,35 +388,9 @@ class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
         });
   }
 
-  // The hero matches the photo's shape so it lands exactly over the preview.
-  Widget still(Media m, {bool hero = false}) {
-    final w = m.asset.orientatedWidth, h = m.asset.orientatedHeight;
-    Widget image(int size) => Image(
-      image: Thumbnail(m, size),
-      fit: BoxFit.cover,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) => const SizedBox.shrink(),
-    );
-    final photo = Stack(
-      fit: StackFit.expand,
-      children: [image(widget.size), if (widget.size < 640) image(640)],
-    );
-    return Center(
-      child: AspectRatio(
-        aspectRatio: w > 0 && h > 0 ? w / h : 1,
-        child: hero ? MediaHero(m, child: photo) : photo,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final m = widget.item;
-    const unavailable = Message(
-      'Unavailable offline',
-      'The original may have moved or may only be in cloud storage.',
-      icon: LucideIcons.cloudOff,
-    );
+    final m = item;
     return Theme(
       data: InkSet.dark.theme(),
       child: AnimatedBuilder(
@@ -574,55 +526,235 @@ class _ViewerState extends State<Viewer> with TickerProviderStateMixin {
               ),
               child: SafeArea(
                 top: false,
-                child: FutureBuilder<File?>(
-                  future: file,
-                  builder: (context, snap) => AnimatedBuilder(
-                    animation: ModalRoute.of(context)!.animation!,
-                    builder: (context, _) {
-                      // Hand over to the full photo once the thumbnail lands,
-                      // and back to the thumbnail before it flies home.
-                      final loaded =
-                          snap.connectionState == ConnectionState.done &&
-                          ModalRoute.of(context)!.animation!.isCompleted;
-                      final f = snap.data;
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Opacity(
-                            opacity: loaded ? 0 : 1,
-                            child: still(m, hero: true),
-                          ),
-                          if (loaded)
-                            f == null
-                                ? unavailable
-                                : m.video
-                                ? Movie(
-                                    f,
-                                    playback: widget.playback,
-                                    waiting: still(m),
-                                  )
-                                : PhotoView(
-                                    key: frame,
-                                    imageProvider: FileImage(f),
-                                    controller: photo,
-                                    scaleStateController: zoom,
-                                    scaleStateCycle: (state) => state,
-                                    backgroundDecoration: const BoxDecoration(),
-                                    minScale: PhotoViewComputedScale.contained,
-                                    maxScale:
-                                        PhotoViewComputedScale.covered * 4,
-                                    loadingBuilder: (_, _) => still(m),
-                                    errorBuilder: (_, e, s) => unavailable,
-                                  ),
-                        ],
-                      );
-                    },
+                // Unzoomed photos let sideways drags through to the pages.
+                child: PhotoViewGestureDetectorScope(
+                  axis: Axis.horizontal,
+                  child: PageView.builder(
+                    controller: pages,
+                    physics: locked || widget.items.length < 2
+                        ? const NeverScrollableScrollPhysics()
+                        : null,
+                    onPageChanged: turn,
+                    itemCount: widget.items.length,
+                    itemBuilder: (context, i) => _PhotoPage(
+                      widget.items[i],
+                      key: ValueKey(widget.items[i].key),
+                      active: i == index,
+                      size: widget.size,
+                      playback: i == widget.index ? widget.playback : null,
+                      attach: (state) => page = state,
+                      zoomChanged: lock,
+                    ),
                   ),
                 ),
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+// One photo or video in the viewer, with its own zoom.
+class _PhotoPage extends StatefulWidget {
+  const _PhotoPage(
+    this.item, {
+    super.key,
+    required this.active,
+    required this.size,
+    required this.attach,
+    required this.zoomChanged,
+    this.playback,
+  });
+  final Media item;
+  // On screen, rather than coming in from the side.
+  final bool active;
+  final int size;
+  final Playback? playback;
+  final ValueChanged<_PhotoPageState> attach;
+  final VoidCallback zoomChanged;
+  @override
+  State<_PhotoPage> createState() => _PhotoPageState();
+}
+
+class _PhotoPageState extends State<_PhotoPage>
+    with SingleTickerProviderStateMixin {
+  late final file = widget.item.file();
+  final zoom = PhotoViewScaleStateController();
+  // Double tap brings the tapped spot closer without moving it.
+  final photo = PhotoViewController();
+  final frame = GlobalKey();
+  late final AnimationController closer;
+  late final StreamSubscription<PhotoViewControllerValue> scaling;
+  bool zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) widget.attach(this);
+    closer = AnimationController(vsync: this, duration: Motion.photoExpand)
+      ..addListener(approach);
+    scaling = photo.outputStateStream.listen((value) {
+      final scale = value.scale, fit = fitted;
+      final now = scale != null && fit != null && scale > fit * 1.01;
+      if (now == zoomed) return;
+      zoomed = now;
+      if (widget.active) widget.zoomChanged();
+    });
+  }
+
+  @override
+  void didUpdateWidget(_PhotoPage old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) widget.attach(this);
+  }
+
+  @override
+  void dispose() {
+    scaling.cancel();
+    closer.dispose();
+    photo.dispose();
+    zoom.dispose();
+    super.dispose();
+  }
+
+  double? fitted;
+  (double, Offset, double, Offset) path = (1, Offset.zero, 1, Offset.zero);
+  Duration? tapTime;
+  Offset tapAt = Offset.zero, touched = Offset.zero;
+  bool alone = false;
+
+  void press(PointerDownEvent e, bool single) {
+    alone = single;
+    touched = e.position;
+    closer.stop();
+    if (zoom.scaleState == PhotoViewScaleState.initial) fitted = photo.scale;
+  }
+
+  void approach() {
+    final (scale, at, toScale, to) = path;
+    final t = Curves.easeOutCubic.transform(closer.value);
+    // The photo view keeps the picture's edges outside the screen.
+    photo.updateMultiple(
+      scale: scale + (toScale - scale) * t,
+      position: Offset.lerp(at, to, t),
+    );
+    if (closer.isCompleted && toScale == fitted) {
+      zoom.setInvisibly(PhotoViewScaleState.initial);
+    }
+  }
+
+  void doubleTap(Offset point) {
+    final area = frame.currentContext?.findRenderObject() as RenderBox?;
+    final scale = photo.scale, fit = fitted;
+    if (area == null || scale == null || fit == null) return;
+    final close = scale > fit * 1.01;
+    final to = close ? fit : fit * 2.5;
+    final from = area.globalToLocal(point) - area.size.center(Offset.zero);
+    path = (
+      scale,
+      photo.position,
+      to,
+      close ? Offset.zero : from - (from - photo.position) * (to / scale),
+    );
+    if (context.still) {
+      closer.value = 1;
+      approach();
+    } else {
+      closer.forward(from: 0);
+    }
+  }
+
+  // Raw pointers again, because the photo view handles its own double tap.
+  void tapped(PointerEvent e, {required bool moved}) {
+    final last = tapTime;
+    final still =
+        e is PointerUpEvent &&
+        alone &&
+        !moved &&
+        (e.position - touched).distance < kTouchSlop;
+    tapTime = null;
+    if (!still) return;
+    if (last != null &&
+        e.timeStamp - last < kDoubleTapTimeout &&
+        (e.position - tapAt).distance < kDoubleTapSlop) {
+      doubleTap(e.position);
+    } else {
+      tapTime = e.timeStamp;
+      tapAt = e.position;
+    }
+  }
+
+  // The hero matches the photo's shape so it lands exactly over the preview.
+  Widget still(Media m, {bool hero = false}) {
+    final w = m.asset.orientatedWidth, h = m.asset.orientatedHeight;
+    Widget image(int size) => Image(
+      image: Thumbnail(m, size),
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    );
+    final photo = Stack(
+      fit: StackFit.expand,
+      children: [image(widget.size), if (widget.size < 640) image(640)],
+    );
+    return Center(
+      child: AspectRatio(
+        aspectRatio: w > 0 && h > 0 ? w / h : 1,
+        child: hero ? MediaHero(m, child: photo) : photo,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.item;
+    const unavailable = Message(
+      'Unavailable offline',
+      'The original may have moved or may only be in cloud storage.',
+      icon: LucideIcons.cloudOff,
+    );
+    return FutureBuilder<File?>(
+      future: file,
+      builder: (context, snap) => AnimatedBuilder(
+        animation: ModalRoute.of(context)!.animation!,
+        builder: (context, _) {
+          // Hand over to the full photo once the thumbnail lands,
+          // and back to the thumbnail before it flies home.
+          final loaded =
+              snap.connectionState == ConnectionState.done &&
+              ModalRoute.of(context)!.animation!.isCompleted;
+          final f = snap.data;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Opacity(
+                opacity: loaded ? 0 : 1,
+                child: still(m, hero: widget.active),
+              ),
+              if (loaded)
+                f == null
+                    ? unavailable
+                    : m.video && !widget.active
+                    ? still(m)
+                    : m.video
+                    ? Movie(f, playback: widget.playback, waiting: still(m))
+                    : PhotoView(
+                        key: frame,
+                        imageProvider: FileImage(f),
+                        controller: photo,
+                        scaleStateController: zoom,
+                        scaleStateCycle: (state) => state,
+                        backgroundDecoration: const BoxDecoration(),
+                        minScale: PhotoViewComputedScale.contained,
+                        maxScale: PhotoViewComputedScale.covered * 4,
+                        loadingBuilder: (_, _) => still(m),
+                        errorBuilder: (_, e, s) => unavailable,
+                      ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -840,7 +972,15 @@ class Movie extends StatefulWidget {
 class _MovieState extends State<Movie> {
   late final player = VideoPlayerController.file(widget.file);
   late final ready = open();
+  // Starts silent, so opening a video in public is never a surprise.
+  bool muted = true;
+  void sound() {
+    setState(() => muted = !muted);
+    player.setVolume(muted ? 0 : 1);
+  }
+
   Future<void> open() async {
+    await player.setVolume(0);
     await player.initialize();
     final from = widget.playback?.within(player.value.duration);
     if (from != null && from > Duration.zero) await player.seekTo(from);
@@ -901,8 +1041,20 @@ class _MovieState extends State<Movie> {
                 space,
                 Text(
                   '${clock(v.position.inSeconds)} / ${clock(v.duration.inSeconds)}',
+                  style: style(13, 500, c.ink.text).tabular,
                 ),
-                space,
+                IconButton(
+                  tooltip: muted ? 'Unmute' : 'Mute',
+                  onPressed: sound,
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  icon: Icon(
+                    muted ? LucideIcons.volumeX : LucideIcons.volume2,
+                    semanticLabel: muted ? 'Unmute video' : 'Mute video',
+                  ),
+                ),
               ],
             ),
           ),

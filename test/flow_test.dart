@@ -229,7 +229,11 @@ void main() {
       expect(tester.takeException(), isNull);
       if (tab != 'Home') await capture(tab);
       if (tab == 'Library') {
-        await tester.tap(find.text('Square'));
+        await tester.tap(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == 'Square grid layout',
+          ),
+        );
         await tester.pumpAndSettle();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 60)),
@@ -277,10 +281,10 @@ void main() {
     await capture('review');
     await tester.tap(find.text('Deselect all'));
     await tester.pumpAndSettle();
-    expect(find.text('0 selected'), findsOneWidget);
+    expect(find.text('0 items'), findsOneWidget);
     await tester.tap(find.byTooltip('Select').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete 1'));
+    await tester.tap(find.textContaining('Delete 1 item'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();

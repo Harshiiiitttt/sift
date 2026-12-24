@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:photo_manager/photo_manager.dart' show AssetPathEntity;
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -11,6 +12,7 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'design.dart';
 import 'gallery.dart';
+import 'icons.dart';
 import 'media.dart';
 import 'navigation.dart';
 import 'scrubber.dart';
@@ -25,6 +27,9 @@ class LibraryPage extends ConsumerStatefulWidget {
 
 enum Collection {
   all('All'),
+  photos('Photos'),
+  videos('Videos'),
+  screenshots('Screenshots'),
   albums('Albums'),
   stars('Favourites'),
   reviewed('Reviewed'),
@@ -32,59 +37,113 @@ enum Collection {
 
   const Collection(this.label);
   final String label;
+  // Shows one kind of media from the whole gallery.
+  bool get kind => this == photos || this == videos || this == screenshots;
 }
 
-// Where the grid's cells fall for a whole number of columns. Two columns show
-// taller, wider-spaced photos.
-class _Cells {
+// One way to arrange the library: true proportions, or even cells.
+typedef _Plan = ({bool free, int columns});
+// Part way between two arrangements, for a pinch or a change of layout.
+typedef _Blend = ({_Plan from, _Plan to, double t});
+
+// Where every photo goes. Neither its top edge nor [reach], the lowest edge up
+// to and including it, ever moves up from one photo to the next.
+abstract class _Places {
+  Rect rect(int i);
+  double reach(int i);
+}
+
+// Even cells. Two columns show taller, wider-spaced photos.
+class _Cells implements _Places {
   _Cells(double width, this.columns) : gap = columns == 2 ? 4 : 3 {
     step = (width + gap) / columns;
-    row = (step - gap) / ratio + gap;
+    row = (step - gap) / (columns == 2 ? .8 : 1) + gap;
   }
   final int columns;
   final double gap;
   late final double step, row;
-  double get ratio => columns == 2 ? .8 : 1;
-  int first(double offset) => (offset / row).floor() * columns;
+  @override
   Rect rect(int i) => Rect.fromLTWH(
     i % columns * step,
     i ~/ columns * row,
     step - gap,
     row - gap,
   );
+  @override
+  double reach(int i) => (i ~/ columns + 1) * row - gap;
 }
 
-// The same for any amount of columns, so a pinch can stop part way. Between two
-// arrangements every photo is on a straight path from its place in one to its
-// place in the other.
-class _Zoomed extends SliverGridLayout {
-  _Zoomed(double width, double columns)
-    : wide = _Cells(width, columns.floor()),
-      tight = _Cells(width, columns.ceil()),
-      t = columns - columns.floor();
-  final _Cells wide, tight;
-  final double t;
-  Rect rect(int i) =>
-      t == 0 ? wide.rect(i) : Rect.lerp(wide.rect(i), tight.rect(i), t)!;
+// Each photo in its own proportions, in whichever column is shortest. Worked
+// out once, so scrolling through thousands only searches the result.
+class _Masonry implements _Places {
+  _Masonry(List<Media> items, double width, int columns)
+    : cell = (width - 2 * inset - gap * (columns - 1)) / columns,
+      _column = Uint8List(items.length),
+      _top = Float64List(items.length),
+      _height = Float64List(items.length),
+      _reach = Float64List(items.length) {
+    final ends = List.filled(columns, 0.0);
+    double lowest = 0;
+    for (int i = 0; i < items.length; i++) {
+      int at = 0;
+      for (int k = 1; k < columns; k++) {
+        if (ends[k] < ends[at]) at = k;
+      }
+      final a = items[i].asset;
+      final w = a.orientatedWidth, h = a.orientatedHeight;
+      // Very long or wide pictures are cropped a little to keep the rhythm.
+      final ratio = w > 0 && h > 0 ? (w / h).clamp(.62, 1.68) : 1.0;
+      _column[i] = at;
+      _top[i] = ends[at];
+      _height[i] = cell / ratio;
+      lowest = math.max(lowest, _top[i] + _height[i]);
+      _reach[i] = lowest;
+      ends[at] = _top[i] + _height[i] + gap;
+    }
+  }
+  static const gap = 6.0, inset = 14.0;
+  final double cell;
+  final Uint8List _column;
+  final Float64List _top, _height, _reach;
+  @override
+  Rect rect(int i) => Rect.fromLTWH(
+    inset + _column[i] * (cell + gap),
+    _top[i],
+    cell,
+    _height[i],
+  );
+  @override
+  double reach(int i) => _reach[i];
+}
 
-  // Photos never move above an earlier one, so their places can be searched.
-  int _count(double offset, bool Function(Rect) before) {
-    int low = 0;
-    int high =
-        math.max(wide.first(offset), tight.first(offset)) + 2 * tight.columns;
+// Between two arrangements every photo is on a straight path from its place in
+// one to its place in the other.
+class _Layout extends SliverGridLayout {
+  const _Layout(this.from, this.to, this.t, this.count);
+  final _Places from, to;
+  final double t;
+  final int count;
+  Rect rect(int i) =>
+      t == 0 ? from.rect(i) : Rect.lerp(from.rect(i), to.rect(i), t)!;
+  double reach(int i) =>
+      t == 0 ? from.reach(i) : from.reach(i) * (1 - t) + to.reach(i) * t;
+
+  // How many photos come before the first that fails [before].
+  int _count(bool Function(int i) before) {
+    int low = 0, high = count;
     while (low < high) {
       final mid = (low + high) ~/ 2;
-      before(rect(mid)) ? low = mid + 1 : high = mid;
+      before(mid) ? low = mid + 1 : high = mid;
     }
     return low;
   }
 
   @override
   int getMinChildIndexForScrollOffset(double offset) =>
-      _count(offset, (r) => r.bottom <= offset);
+      math.max(0, math.min(count - 1, _count((i) => reach(i) <= offset)));
   @override
   int getMaxChildIndexForScrollOffset(double offset) =>
-      math.max(0, _count(offset, (r) => r.top < offset) - 1);
+      math.max(0, _count((i) => rect(i).top < offset) - 1);
   @override
   SliverGridGeometry getGeometryForChildIndex(int index) {
     final r = rect(index);
@@ -98,17 +157,38 @@ class _Zoomed extends SliverGridLayout {
 
   @override
   double computeMaxScrollOffset(int childCount) =>
-      childCount == 0 ? 0 : rect(childCount - 1).bottom;
+      childCount == 0 ? 0 : reach(math.min(childCount, count) - 1);
+
+  // The photo at a point, or the nearest one to it.
+  int at(Offset point) {
+    int best = getMinChildIndexForScrollOffset(point.dy);
+    double nearest = double.infinity;
+    final last = getMaxChildIndexForScrollOffset(point.dy + 1);
+    for (int i = best; i <= last; i++) {
+      final r = rect(i);
+      final dx = math.max(0.0, math.max(r.left - point.dx, point.dx - r.right));
+      final dy = math.max(0.0, math.max(r.top - point.dy, point.dy - r.bottom));
+      if (dx + dy < nearest) {
+        nearest = dx + dy;
+        best = i;
+      }
+    }
+    return best;
+  }
 }
 
-class _ZoomDelegate extends SliverGridDelegate {
-  const _ZoomDelegate(this.columns);
-  final double columns;
+class _LayoutDelegate extends SliverGridDelegate {
+  const _LayoutDelegate(this.blend, this.source, this.make);
+  final _Blend blend;
+  // Changes whenever the photos do.
+  final Object source;
+  final _Layout Function(double width) make;
   @override
   SliverGridLayout getLayout(SliverConstraints constraints) =>
-      _Zoomed(constraints.crossAxisExtent, columns);
+      make(constraints.crossAxisExtent);
   @override
-  bool shouldRelayout(_ZoomDelegate old) => old.columns != columns;
+  bool shouldRelayout(_LayoutDelegate old) =>
+      old.blend != blend || old.source != source;
 }
 
 class _LibraryPageState extends ConsumerState<LibraryPage>
@@ -122,47 +202,76 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   void initState() {
     super.initState();
     edge = createTicker(autoScroll);
+    backSteps[2] = back;
     settling = AnimationController(vsync: this)..addListener(resettle);
   }
 
-  // Columns while a pinch or its settling is under way, otherwise null.
-  double? zoom;
+  // The arrangement at rest, and the one on the way to another, if any.
+  _Plan plan = (free: true, columns: 2);
+  _Blend? moving;
+  _Blend get blend => moving ?? (from: plan, to: plan, t: 0);
   late final AnimationController settling;
-  double zoomFrom = 3, zoomTo = 3;
+  _Blend Function(double t) path = (_) => throw StateError('Not moving');
   final touches = <int, Offset>{};
   bool pinching = false;
   double pinchStart = 1, pinchColumns = 3;
   // The photo kept in place, and where on it and on the grid.
   int heldItem = 0;
   double heldShare = 0, heldAt = 0;
-  double get zoomNow => zoom ?? columnsNow.toDouble();
+
+  // Placing thousands of photos is quick but not free, so keep the results
+  // until the photos or the width change.
+  Object source = const ();
+  double placedWidth = 0;
+  Object? placedFrom;
+  final placed = <_Plan, _Places>{};
+  _Places places(_Plan plan, double width) {
+    if (placedFrom != source || placedWidth != width) {
+      placed.clear();
+      placedFrom = source;
+      placedWidth = width;
+    }
+    return placed[plan] ??= plan.free
+        ? _Masonry(visible, width, plan.columns)
+        : _Cells(width, plan.columns);
+  }
+
+  _Layout layout(double width, [_Blend? at]) {
+    final b = at ?? blend;
+    return _Layout(
+      places(b.from, width),
+      places(b.to, width),
+      b.t,
+      visible.length,
+    );
+  }
+
+  // Columns as one number, which a pinch can leave between two.
+  double get columnsNow {
+    final b = blend;
+    return b.from.columns + (b.to.columns - b.from.columns) * b.t;
+  }
+
+  _Blend between(double columns) => (
+    from: (free: plan.free, columns: columns.floor()),
+    to: (free: plan.free, columns: columns.ceil()),
+    t: columns - columns.floor(),
+  );
+  double get most => plan.free ? 3 : 5;
 
   void hold(Offset point) {
-    final width = box!.size.width;
-    final cells = _Zoomed(width, zoomNow);
+    final cells = layout(box!.size.width);
     final y = scroll.offset + point.dy;
-    final from = cells.getMinChildIndexForScrollOffset(y);
-    heldItem = from;
-    // The nearest across, among the photos level with the point.
-    double best = double.infinity;
-    for (int i = from; i < from + 2 * cells.tight.columns; i++) {
-      if (i >= visible.length || cells.rect(i).top > y) break;
-      final away = (cells.rect(i).center.dx - point.dx).abs();
-      if (away < best) {
-        best = away;
-        heldItem = i;
-      }
-    }
-    heldItem = heldItem.clamp(0, visible.length - 1);
+    heldItem = cells.at(Offset(point.dx, y));
     final at = cells.rect(heldItem);
     heldShare = ((y - at.top) / at.height).clamp(0.0, 1.0);
     heldAt = point.dy;
   }
 
-  void zoomGrid(double columns) {
+  void moveTo(_Blend next) {
     final b = box;
     if (b == null || !scroll.hasClients || visible.isEmpty) return;
-    final cells = _Zoomed(b.size.width, columns);
+    final cells = layout(b.size.width, next);
     final at = cells.rect(heldItem.clamp(0, visible.length - 1));
     final end =
         cells.computeMaxScrollOffset(visible.length) +
@@ -172,32 +281,65 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     scroll.position.correctPixels(
       (at.top + heldShare * at.height - heldAt).clamp(0.0, math.max(0.0, end)),
     );
-    setState(() => zoom = columns);
+    setState(() => moving = next);
   }
 
-  void resettle() => zoomGrid(
-    zoomFrom +
-        (zoomTo - zoomFrom) * Curves.easeOutCubic.transform(settling.value),
-  );
+  void resettle() =>
+      moveTo(path(Curves.easeOutCubic.transform(settling.value)));
 
-  Future<void> settleOn(Sift s, int columns) async {
-    zoomFrom = zoomNow;
-    zoomTo = columns.toDouble();
-    if (s.flag('haptic', true) && columns != columnsNow) {
-      HapticFeedback.selectionClick();
-    }
-    settling.duration = context.time(
-      Duration(milliseconds: 180 + 80 * (zoomTo - zoomFrom).abs().round()),
-    );
+  // Runs along [path], then saves the arrangement it ends on.
+  Future<void> settle(
+    Sift s,
+    _Plan end,
+    int milliseconds,
+    _Blend Function(double t) along,
+  ) async {
+    path = along;
+    if (s.flag('haptic', true) && end != plan) HapticFeedback.selectionClick();
+    settling.duration = context.time(Duration(milliseconds: milliseconds));
     try {
       await settling.forward(from: 0).orCancel;
-      if (columns != columnsNow) await s.set('grid', columns);
+      if (end.free == plan.free && end.columns != plan.columns) {
+        await s.set(end.free ? 'libraryColumns' : 'grid', end.columns);
+      }
+      if (end.free != plan.free) {
+        await s.set('libraryLayout', end.free ? 'dynamic' : 'square');
+      }
     } on TickerCanceled {
       return;
     }
     // A new pinch owns the grid by now.
-    if (mounted && !pinching && zoom == zoomTo) setState(() => zoom = null);
+    if (mounted && !pinching && !settling.isAnimating) {
+      setState(() => moving = null);
+    }
   }
+
+  void settleOn(Sift s, int columns) {
+    final from = columnsNow;
+    settle(
+      s,
+      (free: plan.free, columns: columns),
+      180 + 80 * (columns - from).abs().round(),
+      (t) => between(from + (columns - from) * t),
+    );
+  }
+
+  // Changes the layout, or the number of columns when it is already in use.
+  void arrange(Sift s, bool free) {
+    if (moving != null || box == null || visible.isEmpty) return;
+    hold(Offset.zero);
+    if (free == plan.free) {
+      settleOn(s, plan.columns >= most ? 2 : plan.columns + 1);
+      return;
+    }
+    final from = plan;
+    final to = (free: free, columns: _columns(s, free));
+    settle(s, to, 360, (t) => (from: from, to: to, t: t));
+  }
+
+  static int _columns(Sift s, bool free) => free
+      ? (s.prefs['libraryColumns'] as int? ?? 2).clamp(2, 3)
+      : s.prefs['grid'] as int? ?? 3;
 
   void touch(PointerDownEvent e) {
     touches[e.pointer] = e.position;
@@ -206,7 +348,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     final [a, b] = touches.values.toList();
     pinching = true;
     pinchStart = math.max(24, (a - b).distance);
-    pinchColumns = zoomNow;
+    pinchColumns = columnsNow;
     hold(box!.globalToLocal((a + b) / 2));
   }
 
@@ -216,10 +358,12 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     if (!pinching || touches.length != 2) return;
     final [a, b] = touches.values.toList();
     heldAt = box!.globalToLocal((a + b) / 2).dy;
-    zoomGrid(
-      (pinchColumns * pinchStart / math.max(24, (a - b).distance)).clamp(
-        2.0,
-        5.0,
+    moveTo(
+      between(
+        (pinchColumns * pinchStart / math.max(24, (a - b).distance)).clamp(
+          2.0,
+          most,
+        ),
       ),
     );
   }
@@ -228,7 +372,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     final had = touches.length;
     touches.remove(e.pointer);
     if (!pinching) return;
-    if (had == 2) settleOn(s, zoomNow.round());
+    if (had == 2) settleOn(s, columnsNow.round());
     // Taps and scrolls from these fingers are still being decided.
     if (touches.isEmpty) scheduleMicrotask(() => pinching = false);
   }
@@ -236,7 +380,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   Offset? finger;
   int? anchor, last;
   bool adding = true;
-  int columnsNow = 3;
   List<Media> visible = const [];
   final original = <String>{};
   MediaTotals totals = MediaTotals();
@@ -250,7 +393,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     if (mounted && picking) {
       // Also folds the header away, now that nothing is under the finger.
       setState(() {
-        if (selected.isEmpty) picking = false;
+        if (selected.isEmpty && !choosing) picking = false;
       });
     }
   }
@@ -294,14 +437,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
   void drag(Offset point, {bool start = false}) {
     final b = box;
-    if (pinching || zoom != null) return;
+    if (pinching || moving != null) return;
     if (b == null || !scroll.hasClients || visible.isEmpty) return;
     finger = point;
     final p = b.globalToLocal(point);
-    final cells = _Cells(b.size.width, columnsNow);
-    final col = (p.dx / cells.step).floor().clamp(0, columnsNow - 1);
-    final row = cells.first(scroll.offset + p.dy.clamp(0.0, b.size.height - 1));
-    final i = (row + col).clamp(0, visible.length - 1);
+    final i = layout(
+      b.size.width,
+    ).at(Offset(p.dx, scroll.offset + p.dy.clamp(0.0, b.size.height - 1)));
     if (start) {
       anchor = i;
       last = null;
@@ -332,18 +474,62 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   final selected = <String>{};
   bool loading = false;
   bool _picking = false;
+  // Picking was asked for, so it lasts with nothing picked.
+  bool choosing = false;
+  // The search field is open.
+  bool searching = false;
   bool get picking => _picking;
   // The tab bar makes way for this page's own actions.
   set picking(bool value) {
     _picking = value;
+    if (!value) choosing = false;
     selecting.value = value;
   }
 
   final input = TextEditingController();
   final scroll = ScrollController();
   final scrubbed = Stopwatch();
+  // Undoes the latest way this page was narrowed, if there is one.
+  bool back() {
+    if (picking) {
+      clear();
+    } else if (album != null) {
+      switchTab(Collection.albums);
+    } else if (searching) {
+      closeSearch();
+    } else if (filter != 'All media') {
+      show('All media');
+    } else if (tab != Collection.all) {
+      switchTab(Collection.all);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  void openSearch() {
+    setState(() => searching = true);
+    // Once the field is there to take it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) typing.requestFocus();
+    });
+  }
+
+  void closeSearch() {
+    typing.unfocus();
+    setState(() {
+      if (search.isNotEmpty) reset();
+      searching = false;
+      search = '';
+      input.clear();
+    });
+  }
+
+  final typing = FocusNode();
   @override
   void dispose() {
+    backSteps.remove(2);
+    typing.dispose();
     if (picking) {
       // The tab bar cannot rebuild while this page is being removed.
       WidgetsBinding.instance.addPostFrameCallback(
@@ -372,7 +558,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     setState(() {
       reset();
       tab = c;
+      if (c == Collection.all || c.kind) filter = 'All media';
       album = null;
+      searching = false;
       search = '';
       input.clear();
     });
@@ -390,6 +578,21 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     }
   }
 
+  // A pill for one kind of media, or the filter within another collection.
+  String get showing => tab.kind ? tab.label : filter;
+
+  // The same list until something about it changes, so its places are kept too.
+  Object? listed;
+  List<Media> list = const [];
+  List<Media> current(Sift s) {
+    final now = (s, s.version, tab, album, search, filter, order);
+    if (listed != now) {
+      listed = now;
+      list = filtered(s);
+    }
+    return list;
+  }
+
   List<Media> filtered(Sift s) {
     if (tab == Collection.all &&
         search.isEmpty &&
@@ -405,9 +608,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       if (tab == Collection.reviewed && !s.states.containsKey(m.key)) {
         return false;
       }
-      if (filter == 'Photos' && m.video ||
-          filter == 'Videos' && !m.video ||
-          filter == 'Screenshots' && !m.screenshot) {
+      if (showing == 'Photos' && m.video ||
+          showing == 'Videos' && !m.video ||
+          showing == 'Screenshots' && !m.screenshot) {
         return false;
       }
       return search.isEmpty || m.searchText.contains(search);
@@ -450,6 +653,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
         setState(() {
           album = keys;
           title = path.name;
+          searching = false;
           search = '';
           input.clear();
         });
@@ -540,7 +744,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
   void toggle(Media m) => setState(() {
     select(m, !selected.contains(m.key));
-    picking = selected.isNotEmpty;
+    picking = selected.isNotEmpty || choosing;
   });
   Future<void> act(Sift s, Decision action) async {
     final removeStars =
@@ -576,8 +780,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
         ? <Media>[]
         : finger != null && revision == s.revision
         ? visible
-        : filtered(s);
-    final columns = s.prefs['grid'] as int? ?? 3;
+        : current(s);
+    final free = s.prefs['libraryLayout'] != 'square';
     if (revision != s.revision) {
       revision = s.revision;
       if (finger != null) {
@@ -590,87 +794,82 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       totals = MediaTotals(selected.map((k) => s.byKey[k]).whereType<Media>());
     }
     visible = items;
-    columnsNow = columns;
+    plan = (free: free, columns: _columns(s, free));
+    source = (items, items.length, s.revision);
     final removeStars =
         selected.isNotEmpty && selected.every(s.favourites.contains);
     final folders = s.albums
         .where((p) => p.name.toLowerCase().contains(search))
         .toList();
-    final filtering = !albums && filter != 'All media';
+    final filtering = !albums && showing != 'All media';
     // The header stays while a finger is selecting, so photos do not move from
     // under it. It folds away once the finger lifts.
     final folded = picking && finger == null;
-    return PopScope(
-      canPop: !picking,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped && picking) clear();
-      },
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          SafeArea(
-            bottom: false,
-            child: Column(
-              children: [
-                Stack(
-                  alignment: Alignment.topCenter,
-                  children: [
-                    TweenAnimationBuilder<double>(
-                      tween: Tween(end: folded ? 0 : 1),
-                      duration: context.time(Motion.filter),
-                      curve: Curves.easeOutCubic,
-                      child: chrome(s, albums, filtering, folders, items),
-                      builder: (_, v, child) => v == 0
-                          ? const SizedBox.shrink()
-                          : ClipRect(
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                heightFactor: v,
-                                child: Opacity(opacity: v, child: child),
-                              ),
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              Stack(
+                alignment: Alignment.topCenter,
+                children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(end: folded ? 0 : 1),
+                    duration: context.time(Motion.filter),
+                    curve: Curves.easeOutCubic,
+                    child: chrome(s, albums, filtering, folders, items),
+                    builder: (_, v, child) => v == 0
+                        ? const SizedBox.shrink()
+                        : ClipRect(
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              heightFactor: v,
+                              child: Opacity(opacity: v, child: child),
                             ),
-                    ),
-                    if (picking) selectionBar(items),
-                  ],
-                ),
-                if (items.isNotEmpty) month(s, items, columns),
-                if (s.loading || loading) const LinearProgressIndicator(),
-                Expanded(
-                  child: albums
-                      ? covers(s, folders)
-                      : items.isEmpty
-                      ? SingleChildScrollView(
-                          child: Message(
-                            'No matches',
-                            tab == Collection.stars
-                                ? 'Favourite items by swiping up in a session.'
-                                : 'Try another search or filter.',
                           ),
-                        )
-                      : photos(s, items, columns),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: IgnorePointer(
-              ignoring: !picking,
-              child: AnimatedSwitcher(
-                duration: context.time(Motion.filter),
-                child: picking
-                    ? _Actions(
-                        removeStars: removeStars,
-                        act: selected.isEmpty ? null : (d) => act(s, d),
-                      )
-                    : const SizedBox.shrink(),
+                  ),
+                  if (picking) selectionBar(items),
+                ],
               ),
+              if (items.isNotEmpty) month(s, items),
+              if (s.loading || loading) const LinearProgressIndicator(),
+              Expanded(
+                child: albums
+                    ? covers(s, folders)
+                    : items.isEmpty
+                    ? SingleChildScrollView(
+                        child: Message(
+                          'No matches',
+                          tab == Collection.stars
+                              ? 'Favourite items by swiping up in a session.'
+                              : 'Try another search or filter.',
+                        ),
+                      )
+                    : photos(s, items),
+              ),
+            ],
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: IgnorePointer(
+            ignoring: !picking,
+            child: AnimatedSwitcher(
+              duration: context.time(Motion.filter),
+              child: picking
+                  ? _Actions(
+                      removeStars: removeStars,
+                      act: selected.isEmpty ? null : (d) => act(s, d),
+                    )
+                  : const SizedBox.shrink(),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -682,13 +881,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     List<Media> items,
   ) {
     final c = context.ink;
-    final columns = columnsNow;
     final locked = folders.where((p) => s.protectedAlbums.contains(p.id));
-    final count = albums
-        ? '${tally(folders.length, 'album')}${locked.isEmpty ? "" : " · ${locked.length} protected"}'
-        : filtering
-        ? '${tally(items.length, filter.substring(0, filter.length - 1).toLowerCase())} · ${MediaTotals(items).weight}'
-        : tally(items.length, 'item');
     return Column(
       children: [
         Visibility(
@@ -697,38 +890,41 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
           maintainAnimation: true,
           maintainSize: true,
           child: Padding(
-            padding: EdgeInsets.fromLTRB(album == null ? 20 : 8, 10, 12, 10),
+            padding: EdgeInsets.fromLTRB(album == null ? 20 : 8, 8, 12, 4),
             child: Row(
               children: [
                 if (album != null)
                   RoundButton(
                     quiet: true,
                     tooltip: 'Albums',
-                    icon: const Icon(LucideIcons.chevronLeft),
+                    icon: const SiftIcon(Glyph.back),
                     onPressed: () => switchTab(Collection.albums),
                   ),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        album == null ? 'Library' : title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style(
-                          album == null ? 30 : 22,
-                          650,
-                          c.text,
-                        ).copyWith(height: 1.2),
-                      ),
-                      Text(
-                        count,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style(14, 500, c.muted).tabular,
-                      ),
-                    ],
+                  child: Semantics(
+                    header: true,
+                    child: album == null
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Library',
+                              style: style(28, 650, c.text),
+                            ),
+                          )
+                        : Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(22, 650, c.text),
+                          ),
                   ),
+                ),
+                RoundButton(
+                  quiet: true,
+                  tooltip: searching ? 'Close search' : 'Search',
+                  icon: Icon(searching ? LucideIcons.x : LucideIcons.search),
+                  onPressed: searching ? closeSearch : openSearch,
                 ),
                 if (albums)
                   RoundButton(
@@ -740,32 +936,29 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                 else ...[
                   RoundButton(
                     quiet: true,
-                    tooltip: 'Grid size',
-                    icon: const Icon(LucideIcons.layoutGrid),
-                    onPressed: zoom != null
-                        ? () {}
-                        : () {
-                            final next = columns == 5 ? 2 : columns + 1;
-                            if (items.isEmpty) {
-                              s.set('grid', next);
-                              return;
-                            }
-                            hold(Offset.zero);
-                            settleOn(s, next);
-                          },
-                  ),
-                  RoundButton(
-                    quiet: true,
+                    dot: order != 'Newest',
                     tooltip: 'Sort',
                     icon: const Icon(LucideIcons.arrowUpDown),
                     onPressed: pickSort,
                   ),
-                  RoundButton(
-                    quiet: true,
-                    dot: filtering,
-                    tooltip: 'Filter media',
-                    icon: const Icon(LucideIcons.slidersHorizontal),
-                    onPressed: pickFilter,
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.lime,
+                      disabledForegroundColor: c.muted,
+                      minimumSize: const Size(44, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      textStyle: style(14, 600),
+                    ),
+                    onPressed: items.isEmpty
+                        ? null
+                        : () => setState(() {
+                            picking = true;
+                            choosing = true;
+                          }),
+                    child: MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.4,
+                      child: const Text('Select', maxLines: 1),
+                    ),
                   ),
                 ],
               ],
@@ -781,31 +974,57 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
               opacity: picking ? .4 : 1,
               child: Column(
                 children: [
-                  Padding(
-                    padding: gutter,
-                    child: searchField(albums, filtering),
+                  Reveal(
+                    visible: searching,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                      child: searchField(albums, filtering),
+                    ),
                   ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(20, 5, 12, 0),
+                    padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
                     child: Row(
                       children: [
                         for (final value in Collection.values) ...[
                           FilterPill(
                             value.label,
                             selected: value == tab,
-                            onTap: () => switchTab(value),
+                            onTap: () {
+                              if (s.flag('haptic', true)) {
+                                HapticFeedback.selectionClick();
+                              }
+                              switchTab(value);
+                            },
                           ),
                           const SizedBox(width: 8),
-                          if (value == tab && filtering) ...[
-                            _FilterChip(filter, () => show('All media')),
+                          // The other pills already cover the whole gallery.
+                          if (value == tab &&
+                              !albums &&
+                              tab != Collection.all &&
+                              !tab.kind) ...[
+                            _FilterChip(
+                              filter,
+                              filtering ? () => show('All media') : pickFilter,
+                              on: filtering,
+                            ),
                             const SizedBox(width: 8),
                           ],
                         ],
                       ],
                     ),
                   ),
-                  if (albums) const SizedBox(height: 8),
+                  if (albums)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '${tally(folders.length, 'album')}${locked.isEmpty ? "" : " · ${locked.length} protected"}',
+                          style: style(13, 500, c.muted).tabular,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -823,6 +1042,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     );
     return TextField(
       controller: input,
+      focusNode: typing,
       onChanged: (value) => setState(() {
         reset();
         search = value.trim().toLowerCase();
@@ -837,7 +1057,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
         hintText: albums
             ? 'Search albums'
             : filtering
-            ? 'Search ${filter.toLowerCase()}'
+            ? 'Search ${showing.toLowerCase()}'
             : 'Search photos & albums',
         hintStyle: style(15, 480, c.muted),
         isDense: true,
@@ -877,7 +1097,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                   style: style(16, 650, c.text).tabular,
                 ),
                 Text(
-                  '${totals.types} · ${totals.weight}',
+                  selected.isEmpty
+                      ? 'Tap photos, or hold and drag'
+                      : '${totals.types} · ${totals.weight}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: style(13, 480, c.muted).tabular,
@@ -904,52 +1126,66 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     );
   }
 
-  Widget month(Sift s, List<Media> items, int columns) {
+  Widget month(Sift s, List<Media> items) {
     final c = context.ink;
+    final narrow = MediaQuery.sizeOf(context).width < 360;
+    final name = narrow ? DateFormat.yMMM() : DateFormat.yMMMM();
     return LayoutBuilder(
-      builder: (context, box) => ListenableBuilder(
-        listenable: scroll,
-        builder: (context, _) {
-          final at = scroll.hasClients && scroll.position.hasPixels
-              ? _Zoomed(
-                  box.maxWidth,
-                  zoomNow,
-                ).getMinChildIndexForScrollOffset(scroll.offset)
-              : 0;
-          // Gone for good after the first drag select, except while picking.
-          final hint = picking
-              ? 'Tap or drag more'
-              : !s.flag('learnedDragSelect')
-              ? 'Hold and drag to select'
-              : switch (order) {
-                  'Oldest' => 'Oldest first',
-                  'Largest' => 'Largest first',
-                  _ => '',
-                };
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-            child: Row(
-              children: [
-                Text(
-                  DateFormat.yMMMM().format(
-                    items[at.clamp(0, items.length - 1)].date,
-                  ),
-                  style: style(17, 600, c.text),
-                ),
-                space,
-                Expanded(
-                  child: Text(
-                    hint,
-                    textAlign: TextAlign.end,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(13, 480, c.muted),
-                  ),
-                ),
-              ],
+      builder: (context, page) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 14, 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: ListenableBuilder(
+                listenable: scroll,
+                builder: (context, _) {
+                  final at = scroll.hasClients && scroll.position.hasPixels
+                      ? layout(
+                          page.maxWidth,
+                        ).getMinChildIndexForScrollOffset(scroll.offset)
+                      : 0;
+                  return Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name.format(
+                            items[at.clamp(0, items.length - 1)].date,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style(15.5, 650, c.text),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        NumberFormat.decimalPattern().format(items.length),
+                        semanticsLabel: tally(items.length, 'item'),
+                        style: style(13, 500, c.muted).tabular,
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
-          );
-        },
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 168,
+              child: SlideSwitch(
+                const ['Dynamic', 'Square'],
+                // Moves at once, ahead of the photos.
+                (moving == null ? plan : blend.to).free ? 0 : 1,
+                (i) => arrange(s, i == 0),
+                icons: const [
+                  SiftIcon(Glyph.bento),
+                  Icon(LucideIcons.layoutGrid),
+                ],
+                height: 32,
+                size: 12.5,
+                hint: 'Tap again to change the number of columns',
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -995,20 +1231,26 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     );
   }
 
-  Widget photos(Sift s, List<Media> items, int columns) {
+  Widget photos(Sift s, List<Media> items) {
     final c = context.ink;
-    final side = columns == 2 ? 560 : 320;
-    final radius = 7 + 4 * (3 - zoomNow).clamp(0.0, 1.0);
+    final side = plan.columns == 2 ? 560 : 320;
+    final now = blend;
+    double corner(_Plan p) => p.free
+        ? 14
+        : p.columns == 2
+        ? 11
+        : 7;
+    final radius =
+        corner(now.from) + (corner(now.to) - corner(now.from)) * now.t;
+    // Edges keep dark photos apart where they sit close in their own shapes.
+    final edged = (now.from.free ? 1 - now.t : 0.0) + (now.to.free ? now.t : 0);
     return DateScrubber(
       controller: scroll,
       moving: scrubbed,
       enabled: items.length >= 60,
       bottom: context.navClearance,
       label: (offset, width) {
-        final at = _Zoomed(
-          width,
-          zoomNow,
-        ).getMinChildIndexForScrollOffset(offset);
+        final at = layout(width).getMinChildIndexForScrollOffset(offset);
         final m = items[at.clamp(0, items.length - 1)];
         return order == 'Largest' ? m.weight : DateFormat.yMMM().format(m.date);
       },
@@ -1021,20 +1263,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
           key: grid,
           onLongPressStart: (d) => drag(d.globalPosition, start: true),
           onLongPressMoveUpdate: (d) => drag(d.globalPosition),
-          onLongPressEnd: (_) {
-            final dragged = last != null && last != anchor;
-            stop();
-            if (dragged && !s.flag('learnedDragSelect')) {
-              s.set('learnedDragSelect', true);
-            }
-          },
+          onLongPressEnd: (_) => stop(),
           onLongPressCancel: stop,
           child: GridView.builder(
             padding: EdgeInsets.only(bottom: context.navClearance),
             controller: scroll,
             physics: ScrubPhysics(scrubbed, held: () => pinching),
             itemCount: items.length,
-            gridDelegate: _ZoomDelegate(zoomNow),
+            gridDelegate: _LayoutDelegate(now, source, layout),
             itemBuilder: (context, i) {
               final m = items[i];
               final active = selected.contains(m.key);
@@ -1064,9 +1300,25 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                         scale: active ? .93 : 1,
                         duration: context.time(Motion.filter),
                         curve: Curves.easeOutCubic,
-                        child: MediaHero(
-                          m,
-                          child: MediaTile(m, radius: radius, size: side),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            MediaHero(
+                              m,
+                              child: MediaTile(m, radius: radius, size: side),
+                            ),
+                            if (edged > 0)
+                              IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(radius),
+                                    border: Border.all(
+                                      color: c.line.withValues(alpha: edged),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                       if (!picking && (trash || s.favourites.contains(m.key)))
@@ -1101,22 +1353,26 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
 typedef _Face = ({Media? cover, int? count});
 
-// The media filter in use. Tapping it shows everything again.
+// Which kinds of media a collection shows. Tapping it chooses one, or goes back
+// to showing everything.
 class _FilterChip extends StatelessWidget {
-  const _FilterChip(this.label, this.clear);
+  const _FilterChip(this.label, this.tap, {required this.on});
   final String label;
-  final VoidCallback clear;
+  final VoidCallback tap;
+  final bool on;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
     return Semantics(
       button: true,
-      label: 'Clear $label filter',
+      label: on ? 'Clear $label filter' : 'Filter media',
       excludeSemantics: true,
-      onTap: clear,
+      onTap: tap,
       child: InkWell(
         customBorder: const StadiumBorder(),
-        onTap: clear,
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        onTap: tap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
           child: Container(
@@ -1131,7 +1387,11 @@ class _FilterChip extends StatelessWidget {
               children: [
                 Text(label, style: style(14, 600, c.text)),
                 const SizedBox(width: 5),
-                Icon(LucideIcons.x, size: 14, color: c.muted),
+                Icon(
+                  on ? LucideIcons.x : LucideIcons.chevronDown,
+                  size: 14,
+                  color: c.muted,
+                ),
               ],
             ),
           ),

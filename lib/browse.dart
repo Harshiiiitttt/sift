@@ -10,6 +10,7 @@ import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
 import 'history.dart';
+import 'navigation.dart' show backSteps;
 import 'session.dart';
 import 'smart.dart';
 import 'discovery.dart' show largeFeed;
@@ -38,12 +39,12 @@ class HomePage extends ConsumerWidget {
             padding: EdgeInsets.only(bottom: context.navClearance),
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 12, 8),
+                padding: const EdgeInsets.fromLTRB(22, 10, 14, 10),
                 child: Row(
                   children: [
-                    const Mark(size: 28),
-                    const SizedBox(width: 10),
-                    Text('Sift', style: style(24, 650, colors.text)),
+                    const Mark(size: 25),
+                    const SizedBox(width: 9),
+                    Text('Sift', style: style(21, 650, colors.text)),
                     const Spacer(),
                     RoundButton(
                       quiet: true,
@@ -74,23 +75,10 @@ class HomePage extends ConsumerWidget {
                 const Message(
                   'No media found',
                   'Add photos or videos to your gallery or change your selection in Settings.',
-                ),
-              _Storage(s),
-              _Continue(s),
-              SectionHead(
-                'Quick clean',
-                link: 'All modes',
-                onTap: () => context.go('/clean'),
-              ),
-              _QuickClean(s),
-              const SizedBox(height: 8),
-              if (s.months.isNotEmpty) ...[
-                SectionHead(
-                  'By month',
-                  link: 'See all',
-                  onTap: () => context.push('/months'),
-                ),
-                _Months(s),
+                )
+              else ...[
+                _Storage(s),
+                _LivingStage(s),
               ],
             ],
           ),
@@ -117,81 +105,73 @@ class _Storage extends StatelessWidget {
         : math.max(.06, real.marked);
     final rest = real.marked >= 1 ? 0.0 : (1 - marked) / (1 - real.marked);
     String percent(double v) => '${(v * 100).round()} percent';
+    // Sweeps in once, when there is first something to show.
+    final ready = s.totalBytes > 0;
     return Padding(
-      padding: gutter,
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Roll(
-              s.totalBytes,
-              (n) => opening
-                  ? '…'
-                  : '${bytes(n)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
-              style: style(
-                48,
-                600,
-                c.text,
-              ).copyWith(letterSpacing: -.045 * 48, height: 1.12),
-              duration: Motion.storage,
-            ),
-          ),
-          const SizedBox(height: 12),
-          SplitBar(
-            s.totalBytes == 0
-                ? (0, 0, 0)
-                : (real.photos * rest, real.videos * rest, marked),
-            (c.lime, c.sand, c.danger),
-            label:
-                'Storage: photos ${percent(real.photos)}, videos ${percent(real.videos)}, marked ${percent(real.marked)}',
-          ),
           ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44),
+            // As tall as the pill, so its arrival moves nothing.
+            constraints: const BoxConstraints(minHeight: 48),
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    opening
-                        ? 'Opening gallery…'
-                        : '${tally(s.media.length - s.videos, 'photo')} · ${tally(s.videos, 'video')}${s.loading ? " · Updating" : ""}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(13, 500, c.muted).tabular,
-                  ),
-                ),
-                if (pending.count == 0)
-                  Text(
-                    '${s.photos} reviewed',
-                    style: style(13, 500, c.muted).tabular,
-                  )
-                else
-                  Semantics(
-                    button: true,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => context.push('/pending'),
-                      child: Container(
-                        constraints: BoxConstraints(
-                          minHeight: 44,
-                          maxWidth: MediaQuery.sizeOf(context).width * .52,
-                        ),
-                        padding: const EdgeInsets.only(left: 12),
-                        alignment: Alignment.centerRight,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            '${pending.count} marked · ${pending.weight} ›',
-                            semanticsLabel:
-                                'Review ${pending.count} marked, ${pending.weight}',
-                            style: style(13, 550, c.dangerText).tabular,
-                          ),
-                        ),
-                      ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Roll(
+                      s.totalBytes,
+                      (n) => opening
+                          ? '…'
+                          : '${bytes(n)}${s.unknownSizes > 0 || s.loading ? "+" : ""}',
+                      intro: true,
+                      style: style(
+                        38,
+                        600,
+                        c.text,
+                      ).copyWith(letterSpacing: -.045 * 38, height: 1.12),
+                      duration: Motion.storage,
                     ),
                   ),
+                ),
+                if (pending.count > 0) ...[
+                  space,
+                  QueueButton(
+                    pending,
+                    () => context.push('/pending'),
+                    soft: true,
+                  ),
+                ],
               ],
             ),
+          ),
+          const SizedBox(height: 8),
+          TweenAnimationBuilder<double>(
+            key: ValueKey(ready),
+            tween: Tween(begin: ready ? 0 : 1, end: 1),
+            duration: context.time(const Duration(milliseconds: 650)),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, _) => SplitBar(
+              ready
+                  ? (real.photos * rest, real.videos * rest, marked)
+                  : (0, 0, 0),
+              (c.lime, c.sand, c.danger),
+              height: 4,
+              reveal: v,
+              label:
+                  'Storage: photos ${percent(real.photos)}, videos ${percent(real.videos)}, marked ${percent(real.marked)}',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            opening
+                ? 'Opening gallery…'
+                : '${tally(s.media.length - s.videos, 'photo')} · ${tally(s.videos, 'video')}${s.loading ? " · Updating" : ""}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style(13, 450, c.muted).tabular,
           ),
         ],
       ),
@@ -199,91 +179,378 @@ class _Storage extends StatelessWidget {
   }
 }
 
-class _Continue extends StatelessWidget {
-  const _Continue(this.s);
+// The years a list covers, newest first, such as '2021–24'.
+String? _years(List<Media> items) {
+  if (items.isEmpty) return null;
+  final first = items.last.date.year, last = items.first.date.year;
+  return first == last
+      ? '$first'
+      : first ~/ 100 == last ~/ 100
+      ? '$first–${(last % 100).toString().padLeft(2, '0')}'
+      : '$first–$last';
+}
+
+enum _Act { now, past, month }
+
+// One thing Home can offer to sift, ready to show.
+class _Slot {
+  const _Slot({
+    required this.act,
+    required this.tab,
+    required this.title,
+    required this.detail,
+    required this.cards,
+    required this.progress,
+    required this.action,
+    required this.open,
+  });
+  final _Act act;
+  final String tab, title, detail, action;
+  final List<Media> cards;
+  final double progress;
+  final VoidCallback? open;
+}
+
+// The next photos to sift, dealt as a hand of three. The tabs above choose
+// between the current session, this day in the past, and the latest month.
+class _LivingStage extends StatefulWidget {
+  const _LivingStage(this.s);
   final Sift s;
+  @override
+  State<_LivingStage> createState() => _LivingStageState();
+}
+
+class _LivingStageState extends State<_LivingStage>
+    with SingleTickerProviderStateMixin {
+  _Act act = _Act.now;
+  // The hand being put away while the next one is dealt.
+  List<Media> leaving = const [];
+  List<Media> shown = const [];
+  bool first = true;
+  late final AnimationController deal;
+  Sift get s => widget.s;
+
+  @override
+  void initState() {
+    super.initState();
+    deal = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+    backSteps[0] = back;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (context.still) deal.value = 1;
+  }
+
+  @override
+  void dispose() {
+    backSteps.remove(0);
+    deal.dispose();
+    super.dispose();
+  }
+
+  bool back() {
+    if (act == _Act.now) return false;
+    choose(_Act.now);
+    return true;
+  }
+
+  void choose(_Act next) {
+    if (next == act) return;
+    if (s.flag('haptic', true)) HapticFeedback.selectionClick();
+    setState(() {
+      leaving = shown;
+      first = false;
+      act = next;
+    });
+    if (context.still) {
+      deal.value = 1;
+    } else {
+      deal.forward(from: 0);
+    }
+  }
+
+  List<Media> front(Iterable<Media> items) {
+    final next = items.where(s.isOpen).take(3).toList();
+    return next.isEmpty ? items.take(3).toList() : next;
+  }
+
+  // With nothing left to sift, offers the next useful place instead.
+  _Slot slot(
+    _Act act, {
+    required String tab,
+    required String title,
+    required List<Media> items,
+    required String Function(int left) action,
+    required VoidCallback open,
+    String? label,
+    String? years,
+    bool left = false,
+  }) {
+    final (:done, :total) = s.progress(items);
+    final rest = total - done;
+    final marked = s.marked.count;
+    final number = NumberFormat.decimalPattern();
+    return _Slot(
+      act: act,
+      tab: tab,
+      title: title,
+      detail: rest == 0
+          ? 'Done · ${number.format(total)} reviewed'
+          : [
+              '${number.format(done)} of ${number.format(total)} reviewed',
+              if (left) '${number.format(rest)} left',
+              ?years,
+            ].join(' · '),
+      cards: front(items),
+      progress: total == 0 ? 1 : done / total,
+      action: rest > 0
+          ? action(rest)
+          : marked > 0
+          ? 'Review $marked marked'
+          : 'Browse in Library',
+      open: rest > 0
+          ? open
+          : marked > 0
+          ? () => context.push('/pending')
+          : () => context.go('/library'),
+    );
+  }
+
+  List<_Slot> slots() {
+    final result = <_Slot>[];
+    final r = s.unfinished.firstOrNull;
+    if (r != null) {
+      result.add(
+        _Slot(
+          act: _Act.now,
+          tab: 'Continue',
+          title: r.label,
+          detail:
+              '${r.count} of ${r.keys.length} reviewed · ${r.keys.length - r.count} left',
+          cards: s.upcoming(r).take(3).toList(),
+          progress: r.count / r.keys.length,
+          action: 'Resume session',
+          open: () => context.push('/session', extra: r),
+        ),
+      );
+    } else {
+      result.add(
+        slot(
+          _Act.now,
+          tab: 'Recent',
+          title: 'Recent',
+          items: s.media,
+          action: (_) => 'Start sifting',
+          open: () => begin(context, s, 'Recent', s.media),
+        ),
+      );
+    }
+
+    // This day in earlier years, then anything old, then anything large. The
+    // first with something left wins.
+    final now = DateTime.now();
+    final date = DateFormat.MMMd().format(now);
+    final past = [
+      (
+        name: 'On this day',
+        items: s.anniversaries,
+        action: (int n) => 'Sift $n ${n == 1 ? "memory" : "memories"}',
+        // Dated, so an unfinished session is not resumed on another day.
+        open: () => begin(context, s, 'On this day · $date', s.anniversaries),
+      ),
+      (
+        name: 'Memories',
+        items: s.memories,
+        action: (int _) => 'Sift memories',
+        open: () => begin(context, s, 'Forgotten memories', s.memories),
+      ),
+      (
+        name: 'Large files',
+        items: s.large,
+        action: (int _) => 'Sift large files',
+        open: () => begin(context, s, largeFeed, s.large, feed: largeFeed),
+      ),
+    ].where((e) => e.items.isNotEmpty);
+    final choice =
+        past.where((e) => e.items.any(s.isOpen)).firstOrNull ??
+        past.firstOrNull;
+    if (choice != null) {
+      result.add(
+        slot(
+          _Act.past,
+          tab: choice.name,
+          title: choice.name,
+          items: choice.items,
+          years: choice.name == 'Large files' ? null : _years(choice.items),
+          action: choice.action,
+          open: choice.open,
+        ),
+      );
+    }
+
+    final months = s.months.values.where((g) => g.isNotEmpty);
+    final group =
+        months.where((g) => g.any(s.isOpen)).firstOrNull ?? months.firstOrNull;
+    if (group != null) {
+      final month = group.first.date;
+      final name = DateFormat.yMMMM().format(month);
+      result.add(
+        slot(
+          _Act.month,
+          tab: month.year == now.year && month.month == now.month
+              ? 'This month'
+              : 'Latest',
+          title: name,
+          items: group,
+          left: true,
+          action: (_) => 'Sift ${DateFormat.MMMM().format(month)}',
+          open: () => begin(context, s, name, group),
+        ),
+      );
+    }
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
-    final r = s.unfinished.firstOrNull;
-    final strip = (r == null ? s.media : s.upcoming(r)).take(4).toList();
-    final action = r != null ? 'Resume session' : 'Start sifting';
-    void open() => r != null
-        ? context.push('/session', extra: r)
-        : begin(context, s, 'Recent', s.media);
+    final empty = s.media.isEmpty;
+    final finished = !empty && s.unfinished.isEmpty && !s.media.any(s.isOpen);
+    final marked = s.marked.count;
+    final all = empty
+        ? const [
+            _Slot(
+              act: _Act.now,
+              tab: 'Recent',
+              title: 'Recent',
+              detail: 'Opening gallery…',
+              cards: [],
+              progress: 0,
+              action: 'Start sifting',
+              open: null,
+            ),
+          ]
+        : finished
+        ? [
+            _Slot(
+              act: _Act.now,
+              tab: 'Recent',
+              title: 'All caught up',
+              detail: '${tally(s.media.length, 'item')} sorted',
+              cards: s.media.take(3).toList(),
+              progress: 1,
+              action: marked > 0 ? 'Review $marked marked' : 'Open Clean',
+              open: marked > 0
+                  ? () => context.push('/pending')
+                  : () => context.go('/clean'),
+            ),
+          ]
+        : slots();
+    final now = all.where((e) => e.act == act).firstOrNull ?? all.first;
+    // A tab can go away while it is chosen, when the gallery changes.
+    act = now.act;
+    shown = now.cards;
+    if (shown.isNotEmpty && deal.isDismissed) deal.forward();
+    final width = MediaQuery.sizeOf(context).width - 44;
+    // Gives way on short screens, so the button below stays in reach.
+    final height =
+        (MediaQuery.sizeOf(context).height -
+                MediaQuery.viewPaddingOf(context).top -
+                455)
+            .clamp(180.0, 300.0);
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SectionHead(
-          r == null ? 'Start sifting' : 'Continue sifting',
-          note: r == null ? 'Today ${s.today} / ${s.goal}' : r.label,
-          tail: r == null ? null : ' · ${r.count} / ${r.keys.length}',
-        ),
-        if (strip.isNotEmpty)
+        if (all.length > 1)
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            child: Semantics(
-              button: true,
-              label: '$action, next photos',
-              onTap: open,
-              excludeSemantics: true,
-              child: Press(
-                child: GestureDetector(
-                  onTap: open,
-                  child: SizedBox(
-                    height: 122,
-                    child: Row(
-                      children: [
-                        for (int i = 0; i < 4; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          Expanded(
-                            child: i >= strip.length
-                                ? const SizedBox.expand()
-                                : Container(
-                                    height: double.infinity,
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(12),
-                                      boxShadow: c.shadow,
-                                    ),
-                                    foregroundDecoration: c == InkSet.dark
-                                        ? BoxDecoration(
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                            border: Border.all(color: c.line),
-                                          )
-                                        : null,
-                                    child: MediaTile(
-                                      strip[i],
-                                      radius: 12,
-                                      duration: false,
-                                    ),
-                                  ),
-                          ),
-                        ],
-                      ],
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+            child: SlideSwitch(
+              [for (final e in all) e.tab],
+              all.indexOf(now),
+              (i) => choose(all[i].act),
+            ),
+          ),
+        Semantics(
+          button: true,
+          label: '${now.action}, ${now.title}',
+          onTap: now.open,
+          excludeSemantics: true,
+          child: Press(
+            enabled: now.open != null,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: now.open,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6, bottom: 16),
+                child: SizedBox(
+                  height: height,
+                  child: Center(
+                    child: _Hand(
+                      deal,
+                      shown,
+                      leaving,
+                      first: first,
+                      size: Size(math.min(width * .82, height * .96), height),
                     ),
                   ),
                 ),
               ),
             ),
           ),
+        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
           child: Row(
             children: [
               Expanded(
-                child: MainButton(
-                  action,
-                  s.media.isEmpty ? null : open,
-                  height: 48,
+                child: AnimatedSwitcher(
+                  duration: context.time(const Duration(milliseconds: 220)),
+                  layoutBuilder: (current, previous) => Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [...previous, ?current],
+                  ),
+                  child: Column(
+                    key: ValueKey(now.title),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        now.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(17, 650, c.text),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        now.detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(13, 450, c.muted).tabular,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 8),
+              space,
+              _Ring(now.progress),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+          child: Row(
+            children: [
+              Expanded(child: _Go(now.action, now.open)),
+              const SizedBox(width: 9),
               Press(
-                enabled: s.media.isNotEmpty,
+                enabled: !empty,
                 child: IconButton(
                   tooltip: 'Random shuffle',
-                  onPressed: s.media.isEmpty
+                  onPressed: empty
                       ? null
                       : () => begin(
                           context,
@@ -292,7 +559,7 @@ class _Continue extends StatelessWidget {
                           s.media.toList()..shuffle(),
                         ),
                   style: IconButton.styleFrom(
-                    fixedSize: const Size.square(48),
+                    fixedSize: const Size.square(50),
                     backgroundColor: c.well,
                     disabledBackgroundColor: c.well,
                     foregroundColor: c.text,
@@ -303,273 +570,301 @@ class _Continue extends StatelessWidget {
             ],
           ),
         ),
+        if (s.months.length > 1)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            child: Column(
+              children: [
+                const Divider(),
+                Semantics(
+                  button: true,
+                  child: InkWell(
+                    onTap: () => context.push('/months'),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'All months',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style(14, 600, c.text),
+                            ),
+                          ),
+                          Text(
+                            tally(s.months.length, 'month'),
+                            style: style(13, 500, c.muted).tabular,
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            LucideIcons.chevronRight,
+                            size: 16,
+                            color: c.muted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
 }
 
-class _QuickClean extends StatelessWidget {
-  const _QuickClean(this.s);
-  final Sift s;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: gutter,
-    child: ListenableBuilder(
-      listenable: _whileVisible(context, s.discovery),
-      builder: (context, _) => IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(flex: 118, child: _feature(context)),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 100,
-              child: Column(
-                children: [
-                  for (final mode in [
-                    SmartMode.screenshots,
-                    SmartMode.duplicates,
-                  ]) ...[
-                    if (mode == SmartMode.duplicates) const SizedBox(height: 8),
-                    Expanded(child: _small(context, mode)),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
+// Three photos held like a hand of cards. A new hand springs up from below as
+// the old front card slips away, and the outer two open and settle.
+class _Hand extends StatelessWidget {
+  const _Hand(
+    this.deal,
+    this.cards,
+    this.leaving, {
+    required this.first,
+    required this.size,
+  });
+  final Animation<double> deal;
+  final List<Media> cards, leaving;
+  // The first hand fans out from behind the front card.
+  final bool first;
+  final Size size;
 
-  Widget _small(BuildContext context, SmartMode mode) {
+  Widget card(BuildContext context, Media? m) {
     final c = context.ink;
-    return Well(
-      radius: 14,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-      onTap: () => context.push('/smart', extra: mode),
-      child: Row(
-        children: [
-          Icon(mode.icon, size: 20, color: c.text),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Both names have the same room, so they stay close in size.
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(_name(mode), style: style(15, 550, c.text)),
-                ),
-                Text(
-                  _found(
-                    _matches(s, mode),
-                    mode == SmartMode.duplicates ? 'set' : 'item',
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: style(13, 480, c.muted).tabular,
+    return Container(
+      width: size.width,
+      height: size.height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        color: c.well,
+        boxShadow: c == InkSet.dark
+            ? null
+            : [
+                BoxShadow(
+                  color: c.scrim.withValues(alpha: .1),
+                  offset: const Offset(0, 6),
+                  blurRadius: 18,
                 ),
               ],
-            ),
-          ),
-        ],
       ),
+      // Keeps dark photos apart where they overlap.
+      foregroundDecoration: c == InkSet.dark
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: c.line),
+            )
+          : null,
+      child: m == null
+          ? null
+          : MediaTile(m, size: 640, radius: 22, duration: false),
     );
   }
 
-  // Today's memories, or the next most useful thing when there are none.
-  Widget _feature(BuildContext context) {
-    final c = context.ink;
-    final today = s.onThisDay;
-    final Widget cover;
-    final String title, detail;
-    String? years;
-    final VoidCallback open;
-    Widget photo(Media m) => SizedBox.square(
-      dimension: 48,
-      child: MediaTile(m, radius: 10, duration: false),
-    );
-    if (today.isNotEmpty) {
-      final all = today.map((m) => m.date.year);
-      final first = all.reduce(math.min), last = all.reduce(math.max);
-      years = first == last
-          ? '$first'
-          : first ~/ 100 == last ~/ 100
-          ? '$first–${(last % 100).toString().padLeft(2, '0')}'
-          : '$first–$last';
-      cover = photo(today.first);
-      title = 'On this day';
-      detail = '${today.length} ${today.length == 1 ? "memory" : "memories"}';
-      // Dated, so an unfinished session is not resumed on another day.
-      final date = DateFormat.MMMd().format(DateTime.now());
-      open = () => begin(context, s, 'On this day · $date', today);
-    } else if (s.memories.isNotEmpty) {
-      cover = photo(s.memories.first);
-      title = 'Forgotten memories';
-      detail = tally(s.memories.length, 'photo');
-      open = () => begin(context, s, title, s.memories);
-    } else {
-      cover = Icon(SmartMode.blur.icon, size: 21, color: c.text);
-      title = 'Blurry photos';
-      detail = _found(_matches(s, SmartMode.blur), 'photo');
-      open = () => context.push('/smart', extra: SmartMode.blur);
-    }
-    return Well(
-      onTap: open,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+  @override
+  Widget build(BuildContext context) {
+    final front = card(context, cards.firstOrNull);
+    final sides = [
+      for (int i = 1; i < 3; i++)
+        i < cards.length ? card(context, cards[i]) : null,
+    ];
+    final old = leaving.isEmpty ? null : card(context, leaving.first);
+    final oldSides = [
+      for (int i = 1; i < 3; i++)
+        i < leaving.length ? card(context, leaving[i]) : null,
+    ];
+    Widget place(
+      Widget? child, {
+      double x = 0,
+      double y = 0,
+      double degrees = 0,
+      double scale = 1,
+      double opacity = 1,
+    }) => child == null || opacity <= 0
+        ? const SizedBox.shrink()
+        : Transform.translate(
+            offset: Offset(x, y),
+            child: Transform.rotate(
+              angle: degrees * math.pi / 180,
+              alignment: Alignment.bottomCenter,
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.bottomCenter,
+                child: opacity >= 1
+                    ? child
+                    : Opacity(opacity: opacity, child: child),
+              ),
+            ),
+          );
+    return SizedBox.fromSize(
+      size: size,
+      child: AnimatedBuilder(
+        animation: deal,
+        builder: (context, _) {
+          final t = deal.value;
+          final arrive = Curves.easeOutBack.transform(t);
+          final smooth = Curves.easeOutCubic.transform(t);
+          final spread = first ? arrive : 1 + .2 * math.sin(math.pi * t);
+          List<Widget> fan(List<Widget?> cards, double opacity) => [
+            place(
+              cards[0],
+              x: -34 * spread,
+              degrees: -5.2 * spread,
+              scale: .9,
+              opacity: opacity,
+            ),
+            place(
+              cards[1],
+              x: 34 * spread,
+              degrees: 5 * spread,
+              scale: .9,
+              opacity: opacity,
+            ),
+          ];
+          return Stack(
+            clipBehavior: Clip.none,
             children: [
-              cover,
-              const SizedBox(width: 8),
-              if (years != null)
-                Expanded(
-                  child: Text(
-                    years,
-                    textAlign: TextAlign.end,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(13, 500, c.muted).tabular,
-                  ),
+              if (!first && t < 1) ...fan(oldSides, 1),
+              ...fan(sides, first ? 1 : smooth),
+              if (!first && t < 1)
+                place(
+                  old,
+                  x: -40 * smooth,
+                  y: 10 * smooth,
+                  degrees: -5.5 * smooth,
+                  scale: 1 - .1 * smooth,
+                  opacity: 1 - smooth,
                 ),
+              first
+                  ? place(front)
+                  : place(
+                      front,
+                      y: 22 * (1 - arrive),
+                      degrees: 3.5 * (1 - arrive),
+                      scale: .9 + .1 * arrive,
+                      opacity: (t * 3).clamp(0.0, 1.0),
+                    ),
             ],
-          ),
-          const SizedBox(height: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style(15, 600, c.text),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                detail,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style(13, 480, c.muted).tabular,
-              ),
-            ],
-          ),
-        ],
+          );
+        },
       ),
     );
   }
 }
 
-class _Months extends StatelessWidget {
-  const _Months(this.s);
-  final Sift s;
+// How much has been reviewed, as a dial.
+class _Ring extends StatelessWidget {
+  const _Ring(this.value);
+  final double value;
   @override
   Widget build(BuildContext context) {
-    final groups = s.months.values.take(6).toList();
-    final width = math.max(
-      106.0,
-      (MediaQuery.sizeOf(context).width - 40 - 16) / 3,
-    );
-    return SizedBox(
-      height: 132,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: gutter,
-        itemCount: groups.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, i) =>
-            SizedBox(width: width, child: _card(context, groups[i])),
+    final c = context.ink;
+    // Nothing reads as finished until it is.
+    int percent(double v) => v >= 1 ? 100 : math.min(99, (v * 100).round());
+    return Semantics(
+      label: '${percent(value)} percent reviewed',
+      excludeSemantics: true,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: value.clamp(0, 1)),
+        duration: context.time(const Duration(milliseconds: 380)),
+        curve: Curves.easeOutCubic,
+        builder: (context, v, _) => CustomPaint(
+          painter: _RingPainter(v, c.line, c.lime),
+          child: SizedBox.square(
+            dimension: 40,
+            child: Center(
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.2,
+                child: Text(
+                  '${percent(v)}',
+                  style: style(11, 650, c.text).tabular,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
+}
 
-  Widget _card(BuildContext context, List<Media> group) {
-    final c = context.ink.onMedia;
-    final date = group.first.date;
-    final name = DateFormat.yMMMM().format(date);
-    final n = s.reviewedIn(group);
-    final done = n == group.length && n > 0;
-    void open() => begin(context, s, name, group);
-    return Semantics(
-      button: true,
-      label: '$name, ${done ? "done" : "$n of ${group.length} reviewed"}',
-      onTap: open,
-      excludeSemantics: true,
+class _RingPainter extends CustomPainter {
+  const _RingPainter(this.value, this.track, this.color);
+  final double value;
+  final Color track, color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    const width = 2.8;
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round;
+    final area = (Offset.zero & size).deflate(width / 2);
+    canvas.drawOval(area, pen..color = track);
+    if (value > 0) {
+      canvas.drawArc(
+        area,
+        -math.pi / 2,
+        2 * math.pi * value,
+        false,
+        pen..color = color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) =>
+      old.value != value || old.track != track || old.color != color;
+}
+
+// The stage's main button. Its arrow leans forward while it is held.
+class _Go extends StatefulWidget {
+  const _Go(this.label, this.onTap);
+  final String label;
+  final VoidCallback? onTap;
+  @override
+  State<_Go> createState() => _GoState();
+}
+
+class _GoState extends State<_Go> {
+  bool held = false;
+  void hold(bool value) {
+    if (held != value) setState(() => held = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final on = widget.onTap != null;
+    return Listener(
+      onPointerDown: (_) => hold(true),
+      onPointerUp: (_) => hold(false),
+      onPointerCancel: (_) => hold(false),
       child: Press(
-        child: GestureDetector(
-          onTap: open,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Stack(
-              fit: StackFit.expand,
+        enabled: on,
+        child: FilledButton(
+          onPressed: widget.onTap,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(50),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            backgroundColor: c.lime,
+            foregroundColor: c.contrast,
+            disabledBackgroundColor: c.well,
+            disabledForegroundColor: c.muted,
+            textStyle: style(15, 600),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                MediaTile(group.first, duration: false),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const [.38, 1],
-                      colors: [
-                        Colors.black.withValues(alpha: 0),
-                        Colors.black.withValues(alpha: .78),
-                      ],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: 11,
-                  right: 8,
-                  bottom: 9,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        DateFormat.yMMM().format(date),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style(15, 600, c.pick),
-                      ),
-                      Text(
-                        done ? 'Done' : '$n / ${group.length}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style(
-                          13,
-                          500,
-                          c.pick.withValues(alpha: .86),
-                        ).tabular,
-                      ),
-                    ],
-                  ),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Container(
-                    width: 24,
-                    height: 24,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: c.bg.withValues(alpha: .48),
-                    ),
-                    child: done
-                        ? Icon(LucideIcons.check, size: 16, color: c.lime)
-                        : SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(
-                              value: n / group.length,
-                              strokeWidth: 2,
-                              color: c.lime,
-                              backgroundColor: c.pick.withValues(alpha: .3),
-                            ),
-                          ),
-                  ),
+                Text(widget.label, maxLines: 1),
+                const SizedBox(width: 9),
+                AnimatedSlide(
+                  offset: Offset(held && on ? 4 / 17 : 0, 0),
+                  duration: context.time(Motion.press),
+                  child: const Icon(LucideIcons.arrowRight, size: 17),
                 ),
               ],
             ),
@@ -726,60 +1021,228 @@ _Matches _countMatches(Sift s, SmartMode mode) {
   );
 }
 
-class _ModeTile extends StatelessWidget {
-  const _ModeTile(this.s, this.mode);
+// One line of the savings ledger. Sizes line up down the right-hand side.
+class _ModeRow extends StatelessWidget {
+  const _ModeRow(this.s, this.mode);
   final Sift s;
   final SmartMode mode;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
     final found = _matches(s, mode);
-    return Well(
-      padding: const EdgeInsets.fromLTRB(14, 15, 14, 15),
-      onTap: () => context.push('/smart', extra: mode),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(mode.icon, size: 21, color: c.text),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _Savings(found.size, busy: s.discovery.busy(mode)),
+    return Semantics(
+      button: true,
+      child: Press(
+        child: InkWell(
+          onTap: () => context.push('/smart', extra: mode),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 54),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: c.well,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(mode.icon, size: 17, color: c.text),
+                  ),
+                  space,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _name(mode),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style(15, 600, c.text),
+                        ),
+                        Text(
+                          found.count == 0 && s.discovery.busy(mode)
+                              ? 'Scanning…'
+                              : _found(found, switch (mode) {
+                                  SmartMode.duplicates => 'exact set',
+                                  SmartMode.similar => 'lookalike set',
+                                  SmartMode.screenshots => 'item',
+                                  SmartMode.blur => 'photo',
+                                }),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style(12.5, 450, c.muted).tabular,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _Savings(found.size),
+                  const SizedBox(width: 6),
+                  Icon(LucideIcons.chevronRight, size: 16, color: c.muted),
+                ],
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 18),
-          Text(
-            _name(mode),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: style(16, 600, c.text),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            _found(found, switch (mode) {
-              SmartMode.duplicates => 'exact set',
-              SmartMode.similar => 'lookalike set',
-              SmartMode.screenshots => 'item',
-              SmartMode.blur => 'photo',
-            }),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: style(13, 480, c.muted).tabular,
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
+// A photograph that opens the session it names.
+class _Cover extends StatelessWidget {
+  const _Cover({
+    required this.title,
+    required this.label,
+    required this.detail,
+    required this.none,
+    required this.icon,
+    required this.item,
+    required this.open,
+  });
+  final String title, label, detail, none;
+  final IconData icon;
+  final Media? item;
+  final VoidCallback open;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final photo = item;
+    const radius = 18.0;
+    if (photo == null) {
+      return Well(
+        radius: radius,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Icon(icon, size: 20, color: c.muted),
+            Text(
+              none,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: style(13.5, 500, c.muted),
+            ),
+          ],
+        ),
+      );
+    }
+    final seconds = photo.video ? photo.asset.duration : 0;
+    return Semantics(
+      button: true,
+      label: '$label, $detail',
+      onTap: open,
+      excludeSemantics: true,
+      child: Press(
+        child: GestureDetector(
+          onTap: open,
+          child: Container(
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(color: c.line),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MediaTile(photo, size: 640, duration: false),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [.42, 1],
+                        colors: [
+                          Colors.black.withValues(alpha: 0),
+                          Colors.black.withValues(alpha: .78),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (seconds > 0)
+                    Positioned(
+                      top: 9,
+                      right: 9,
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          shape: const StadiumBorder(),
+                          color: c.scrim,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            clock(seconds),
+                            style: style(11.5, 650, c.pick).tabular,
+                          ),
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    left: 13,
+                    right: 10,
+                    bottom: 11,
+                    child: MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.4,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(15, 650, c.pick).copyWith(height: 1.2),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            detail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(
+                              12,
+                              500,
+                              c.pick.withValues(alpha: .86),
+                            ).tabular,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuietHead extends StatelessWidget {
+  const _QuietHead(this.title);
+  final String title;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+    child: Semantics(
+      header: true,
+      child: Text(title, style: style(13.5, 600, context.ink.muted)),
+    ),
+  );
+}
+
 // Waits quietly while a scan runs. The first result rises in and counts up, and
 // later ones carry on from there.
 class _Savings extends StatefulWidget {
-  const _Savings(this.size, {required this.busy});
+  const _Savings(this.size);
   final int size;
-  final bool busy;
   @override
   State<_Savings> createState() => _SavingsState();
 }
@@ -829,8 +1292,8 @@ class _SavingsState extends State<_Savings> {
               style: style(14, 600, c.lime),
             )
           : Text(
-              widget.busy ? 'Checking…' : '—',
-              key: ValueKey(widget.busy),
+              '—',
+              key: const ValueKey('none'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.end,
@@ -968,8 +1431,18 @@ class _SizePicker extends StatelessWidget {
                       selected: n == s.limit,
                       button: true,
                       child: InkWell(
-                        customBorder: const StadiumBorder(),
-                        onTap: () => s.set('limit', n),
+                        // The sliding pill is the only answer to a tap.
+                        splashFactory: NoSplash.splashFactory,
+                        splashColor: Colors.transparent,
+                        highlightColor: Colors.transparent,
+                        hoverColor: Colors.transparent,
+                        focusColor: Colors.transparent,
+                        onTap: () {
+                          if (s.flag('haptic', true)) {
+                            HapticFeedback.selectionClick();
+                          }
+                          s.set('limit', n);
+                        },
                         child: SizedBox(
                           height: 44,
                           child: Center(
@@ -1062,10 +1535,8 @@ class CleanPage extends ConsumerWidget {
         : ref.read(siftProvider);
     final c = context.ink;
     final photos = s.images;
-    final large = s.large;
-    final videos = large.where((m) => m.video).toList();
-    final number = NumberFormat.decimalPattern();
-    void playLarge() => begin(context, s, 'Large videos', videos);
+    final videos = s.large.where((m) => m.video).toList();
+    final years = _years(s.memories);
     return SafeArea(
       bottom: false,
       child: ListView(
@@ -1073,25 +1544,40 @@ class CleanPage extends ConsumerWidget {
         padding: EdgeInsets.only(bottom: context.navClearance),
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 16, 8),
+            padding: const EdgeInsets.fromLTRB(20, 10, 16, 0),
             child: Row(
               children: [
                 Expanded(
                   child: Semantics(
                     header: true,
-                    child: Text('Clean', style: style(32, 650, c.text)),
+                    child: Text(
+                      'Clean',
+                      style: style(
+                        28,
+                        650,
+                        c.text,
+                      ).copyWith(letterSpacing: -.035 * 28),
+                    ),
                   ),
                 ),
                 QueueButton(
                   s.marked,
                   () => context.push('/pending'),
                   weight: false,
+                  soft: true,
                 ),
               ],
             ),
           ),
+          ListenableBuilder(
+            listenable: _whileVisible(context, s.discovery),
+            builder: (context, _) => _Reclaimable(
+              _savings(s),
+              busy: SmartMode.values.any(s.discovery.busy),
+            ),
+          ),
           Padding(
-            padding: gutter,
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
             child: Row(
               children: [
                 Expanded(
@@ -1110,95 +1596,66 @@ class CleanPage extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: 8),
-          ListenableBuilder(
-            listenable: _whileVisible(context, s.discovery),
-            builder: (context, _) {
-              final total = _savings(s);
-              return Column(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: SizedBox(
+              height: 158,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Rises with the tiles as each scan reports.
-                  TweenAnimationBuilder<double>(
-                    tween: Tween(end: total.toDouble()),
-                    duration: context.time(Motion.storage),
-                    curve: Curves.easeOutCubic,
-                    builder: (_, v, _) => SectionHead(
-                      'Smart clean',
-                      note: v >= 1
-                          ? '${bytes(v.round(), total < 1000000000 ? 1 : 2)} est.'
-                          : null,
+                  Expanded(
+                    child: _Cover(
+                      title: 'Large videos',
+                      label: 'Large videos',
+                      detail:
+                          '${bytes(videos.fold<int>(0, (n, m) => n + m.size))} · ${tally(videos.length, 'video')}',
+                      none: 'No videos 50 MB+',
+                      icon: LucideIcons.film,
+                      item: videos.firstOrNull,
+                      open: () => begin(context, s, 'Large videos', videos),
                     ),
                   ),
-                  Padding(
-                    padding: gutter,
-                    child: Column(
-                      children: [
-                        for (final (i, pair) in const [
-                          (SmartMode.duplicates, SmartMode.similar),
-                          (SmartMode.screenshots, SmartMode.blur),
-                        ].indexed) ...[
-                          if (i > 0) const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(child: _ModeTile(s, pair.$1)),
-                              const SizedBox(width: 8),
-                              Expanded(child: _ModeTile(s, pair.$2)),
-                            ],
-                          ),
-                        ],
-                      ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _Cover(
+                      title: 'Forgotten\nmemories',
+                      label: 'Forgotten memories',
+                      detail: [
+                        tally(s.memories.length, 'photo'),
+                        ?years,
+                      ].join(' · '),
+                      none: 'No older memories yet',
+                      icon: LucideIcons.clock,
+                      item: s.memories.firstOrNull,
+                      open: () =>
+                          begin(context, s, 'Forgotten memories', s.memories),
                     ),
                   ),
                 ],
-              );
-            },
+              ),
+            ),
           ),
-          const SizedBox(height: 8),
-          SectionHead(
-            'Large videos',
-            link: videos.isEmpty
-                ? null
-                : '${bytes(videos.fold<int>(0, (n, m) => n + m.size))} ›',
-            quiet: true,
-            onTap: playLarge,
-          ),
+          const _QuietHead('Smart clean'),
           Padding(
             padding: gutter,
-            child: videos.isEmpty
-                ? Text(
-                    'No videos of 50 MB or more',
-                    style: style(14, 480, c.muted),
-                  )
-                : Semantics(
-                    button: true,
-                    label: 'Sift large videos',
-                    onTap: playLarge,
-                    excludeSemantics: true,
-                    child: Press(
-                      child: GestureDetector(
-                        onTap: playLarge,
-                        child: SizedBox(
-                          height: 82,
-                          child: Row(
-                            children: [
-                              for (int i = 0; i < 3; i++) ...[
-                                if (i > 0) const SizedBox(width: 7),
-                                Expanded(
-                                  child: i < videos.length
-                                      ? MediaTile(videos[i], radius: 12)
-                                      : const SizedBox.expand(),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+            child: ListenableBuilder(
+              listenable: _whileVisible(context, s.discovery),
+              builder: (context, _) => Column(
+                children: [
+                  const Divider(),
+                  for (final mode in const [
+                    SmartMode.duplicates,
+                    SmartMode.similar,
+                    SmartMode.screenshots,
+                    SmartMode.blur,
+                  ]) ...[_ModeRow(s, mode), const Divider()],
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 20),
           if (s.unfinished.isNotEmpty) ...[
-            const SectionHead('In progress'),
+            const _QuietHead('In progress'),
             _Index([
               for (final r in s.unfinished)
                 (
@@ -1208,45 +1665,124 @@ class CleanPage extends ConsumerWidget {
                   open: () => context.push('/session', extra: r),
                 ),
             ]),
-            const SizedBox(height: 8),
+            const SizedBox(height: 20),
           ],
-          const SectionHead('Browse'),
-          _Index([
-            (
-              icon: LucideIcons.calendarDays,
-              label: 'Monthly cleanup',
-              value: null,
-              open: () => context.push('/months', extra: false),
+          const _QuietHead('Browse'),
+          Padding(
+            padding: gutter,
+            child: Row(
+              children: [
+                for (final (i, (icon, label, open)) in [
+                  (
+                    LucideIcons.calendarDays,
+                    'Monthly',
+                    () => context.push('/months', extra: false),
+                  ),
+                  (
+                    LucideIcons.calendarRange,
+                    'Yearly',
+                    () => context.push('/months', extra: true),
+                  ),
+                  (
+                    LucideIcons.image,
+                    'Recent',
+                    () => begin(context, s, 'Recent photos', photos),
+                  ),
+                ].indexed) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: Well(
+                      radius: 13,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      onTap: open,
+                      child: SizedBox(
+                        height: 46,
+                        child: Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(icon, size: 16, color: c.text),
+                                const SizedBox(width: 7),
+                                Text(label, style: style(14, 600, c.text)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            (
-              icon: LucideIcons.calendarRange,
-              label: 'Yearly cleanup',
-              value: null,
-              open: () => context.push('/months', extra: true),
-            ),
-            (
-              icon: LucideIcons.clock,
-              label: 'Forgotten memories',
-              value: number.format(s.memories.length),
-              open: () => begin(context, s, 'Forgotten memories', s.memories),
-            ),
-            (
-              icon: LucideIcons.images,
-              label: 'Recent photos',
-              value: number.format(photos.length),
-              open: () => begin(context, s, 'Recent photos', photos),
-            ),
-            // Large videos have their own strip above.
-            if (large.length > videos.length)
-              (
-                icon: LucideIcons.hardDrive,
-                label: largeFeed,
-                value: number.format(large.length),
-                open: () =>
-                    begin(context, s, largeFeed, large, feed: largeFeed),
-              ),
-          ]),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+// Leads the page with what a clean could free, rising as scans report.
+class _Reclaimable extends StatelessWidget {
+  const _Reclaimable(this.total, {required this.busy});
+  final int total;
+  final bool busy;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final big = style(
+      34,
+      600,
+      c.text,
+    ).copyWith(letterSpacing: -.04 * 34, height: 1.2).tabular;
+    return Container(
+      padding: gutter,
+      alignment: Alignment.centerLeft,
+      constraints: BoxConstraints(
+        minHeight: MediaQuery.textScalerOf(context).scale(34) * 1.2,
+      ),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: total.toDouble()),
+        duration: context.time(Motion.storage),
+        curve: Curves.easeOutCubic,
+        builder: (_, v, _) => AnimatedSwitcher(
+          duration: context.time(Motion.filter),
+          layoutBuilder: (current, previous) => Stack(
+            alignment: Alignment.centerLeft,
+            children: [...previous, ?current],
+          ),
+          child: v >= 1
+              ? FittedBox(
+                  key: const ValueKey('total'),
+                  fit: BoxFit.scaleDown,
+                  child: Text.rich(
+                    TextSpan(
+                      text: bytes(v.round(), total < 1000000000 ? 1 : 2),
+                      children: [
+                        TextSpan(
+                          text: '  reclaimable',
+                          style: style(
+                            14,
+                            450,
+                            c.muted,
+                          ).copyWith(letterSpacing: 0),
+                        ),
+                      ],
+                    ),
+                    semanticsLabel: '${bytes(total, 1)} reclaimable',
+                    maxLines: 1,
+                    style: big,
+                  ),
+                )
+              : Text(
+                  busy ? 'Scanning gallery…' : 'Ready to clean',
+                  key: ValueKey(busy),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style(18, 500, c.muted),
+                ),
+        ),
       ),
     );
   }

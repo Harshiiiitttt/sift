@@ -6,6 +6,10 @@ import 'design.dart';
 // the bar's place.
 final selecting = ValueNotifier<bool>(false);
 
+// What Back undoes inside a tab before it leaves it, by tab index. Each returns
+// whether there was anything to undo.
+final backSteps = <int, bool Function()>{};
+
 double navHeight(BuildContext context) =>
     math.max(56.0, 40 + MediaQuery.textScalerOf(context).scale(12)) + 12;
 
@@ -48,11 +52,17 @@ class SiftNav extends StatefulWidget {
   State<SiftNav> createState() => _SiftNavState();
 }
 
-class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
+class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
   static const tabs = ['Home', 'Clean', 'Library', 'Settings'];
   late final motion = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 430),
+    value: 1,
+  );
+  // Plays the new tab's own icon movement, a little longer than the pill's.
+  late final iconMotion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 620),
     value: 1,
   );
   late double from = widget.index.toDouble();
@@ -70,14 +80,17 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
       to = widget.index.toDouble();
       if (context.still) {
         motion.value = 1;
+        iconMotion.value = 1;
       } else {
         motion.forward(from: 0);
+        iconMotion.forward(from: 0);
       }
     }
   }
 
   @override
   void dispose() {
+    iconMotion.dispose();
     motion.dispose();
     super.dispose();
   }
@@ -96,7 +109,7 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
             builder: (context, box) {
               final slot = box.maxWidth / 4;
               return AnimatedBuilder(
-                animation: motion,
+                animation: Listenable.merge([motion, iconMotion]),
                 builder: (context, _) {
                   final t = motion.value;
                   final x = center(t);
@@ -140,7 +153,11 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                           Curves.easeInOutCubic.transform(t),
                                   slot,
                                   height * .96,
-                                  colors.muted.withValues(alpha: .14),
+                                  // Fades under the pill as it arrives.
+                                  colors.muted.withValues(
+                                    alpha:
+                                        .16 * ((1 - t) / .14).clamp(0.0, 1.0),
+                                  ),
                                 ),
                               pill(
                                 'pill',
@@ -172,10 +189,6 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                 colors.contrast,
                                 proximity,
                               )!;
-                              final pop = i == widget.index
-                                  ? math.sin(t * math.pi * 2) *
-                                        math.sin(t * math.pi)
-                                  : 0.0;
                               return Semantics(
                                 button: true,
                                 selected: i == widget.index,
@@ -188,18 +201,15 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      Transform.translate(
-                                        offset: Offset(0, -6 * pop),
-                                        child: Transform.scale(
-                                          scale: 1 + .16 * pop,
-                                          child: CustomPaint(
-                                            size: const Size.square(23),
-                                            painter: _TabGlyph(
-                                              i,
-                                              color,
-                                              proximity,
-                                            ),
-                                          ),
+                                      CustomPaint(
+                                        size: const Size.square(23),
+                                        painter: _TabGlyph(
+                                          i,
+                                          color,
+                                          proximity,
+                                          i == widget.index
+                                              ? iconMotion.value
+                                              : 1,
                                         ),
                                       ),
                                       const SizedBox(height: 3),
@@ -230,12 +240,14 @@ class _SiftNavState extends State<SiftNav> with SingleTickerProviderStateMixin {
 }
 
 class _TabGlyph extends CustomPainter {
-  const _TabGlyph(this.index, this.color, this.fill);
+  const _TabGlyph(this.index, this.color, this.fill, this.anim);
 
   final int index;
   final Color color;
   // 0 is the idle outline and 1 the solid active shape.
   final double fill;
+  // The icon's own movement when chosen. It rests at 1.
+  final double anim;
 
   // Cache both silhouettes so the pill animation only updates the paint.
   static final _home = Path()
@@ -269,10 +281,11 @@ class _TabGlyph extends CustomPainter {
     ..lineTo(2.7, 8.2)
     ..quadraticBezierTo(1.3, 7.4, 2.7, 6.6)
     ..close();
-  static final _edges = Path()
+  static final _midEdge = Path()
     ..moveTo(2.5, 12)
     ..lineTo(12, 16.8)
-    ..lineTo(21.5, 12)
+    ..lineTo(21.5, 12);
+  static final _botEdge = Path()
     ..moveTo(2.5, 16.6)
     ..lineTo(12, 21.4)
     ..lineTo(21.5, 16.6);
@@ -280,13 +293,14 @@ class _TabGlyph extends CustomPainter {
   static final _filledTiles = _library(0);
   static final _outlinedTiles = _library(.8);
 
-  static Path _library(double inset) {
+  // [left] and [right] are where the upper tile of each column ends.
+  static Path _library(double inset, [double left = 13.3, double right = 8.5]) {
     final path = Path();
-    for (final rect in const [
-      Rect.fromLTRB(1.8, 1.8, 10.9, 13.3),
-      Rect.fromLTRB(13.1, 1.8, 22.2, 8.5),
-      Rect.fromLTRB(1.8, 15.5, 10.9, 22.2),
-      Rect.fromLTRB(13.1, 10.7, 22.2, 22.2),
+    for (final rect in [
+      Rect.fromLTRB(1.8, 1.8, 10.9, left),
+      Rect.fromLTRB(13.1, 1.8, 22.2, right),
+      Rect.fromLTRB(1.8, left + 2.2, 10.9, 22.2),
+      Rect.fromLTRB(13.1, right + 2.2, 22.2, 22.2),
     ]) {
       path.addRRect(
         RRect.fromRectAndRadius(
@@ -337,20 +351,117 @@ class _TabGlyph extends CustomPainter {
       }
     }
 
+    final moving = anim > 0 && anim < 1;
+    // Half a wave, up and back, over part of the movement.
+    double wave(double from, double length) =>
+        moving ? math.sin(math.pi * ((anim - from) / length).clamp(0, 1)) : 0;
+    void about(
+      Offset pivot, {
+      double y = 0,
+      double degrees = 0,
+      double sx = 1,
+      double sy = 1,
+    }) {
+      canvas.translate(pivot.dx, pivot.dy + y);
+      canvas.rotate(degrees * math.pi / 180);
+      canvas.scale(sx, sy);
+      canvas.translate(-pivot.dx, -pivot.dy);
+    }
+
     switch (index) {
       case 0:
+        if (moving) _hop(about);
         shape(_home, _home, 2.1);
       case 1:
+        final width = 2.1 + .5 * fill;
+        // The layers part like an accordion, one after another.
+        final top = math.pow(wave(0, .78), .85).toDouble();
+        canvas.save();
+        about(const Offset(12, 8), y: -4 * top, degrees: -4.5 * top);
         shape(_layer, _layer, 2.1);
-        canvas.drawPath(_edges, stroke..strokeWidth = 2.1 + .5 * fill);
+        canvas.restore();
+        for (final (edge, y) in [
+          (_midEdge, -1.5 * wave(.1, .78)),
+          (_botEdge, 1.7 * wave(.2, .78)),
+        ]) {
+          canvas.save();
+          canvas.translate(0, y);
+          canvas.drawPath(edge, stroke..strokeWidth = width);
+          canvas.restore();
+        }
       case 2:
-        shape(_outlinedTiles, _filledTiles, 2.1);
+        if (!moving) {
+          shape(_outlinedTiles, _filledTiles, 2.1);
+          break;
+        }
+        // The tall and short tiles trade places, then snap back.
+        final swap = anim < .38
+            ? Curves.easeOutCubic.transform(anim / .38)
+            : 1 - Curves.easeOutBack.transform((anim - .38) / .62);
+        final left = (13.3 + (8.2 - 13.3) * swap).clamp(7.4, 14.4);
+        final right = (8.5 + (13.6 - 8.5) * swap).clamp(7.4, 14.4);
+        final lift = wave(0, .85);
+        about(
+          const Offset(12, 12),
+          y: -2.4 * lift,
+          degrees: -4 * wave(0, .65),
+          sx: 1 + .08 * lift,
+          sy: 1 + .08 * lift,
+        );
+        shape(_library(.8, left, right), _library(0, left, right), 2.1);
       case 3:
+        if (moving) {
+          final scale = anim < .2
+              ? _mix(1, .86, anim / .2)
+              : anim < .6
+              ? _mix(.86, 1.09, Curves.easeOutCubic.transform((anim - .2) / .4))
+              : _mix(1.09, 1, Curves.easeInOut.transform((anim - .6) / .4));
+          about(
+            const Offset(12, 12),
+            // Two of its eight teeth, so it ends looking as it rests.
+            degrees: 90 * Curves.easeOutBack.transform(anim),
+            sx: scale,
+            sy: scale,
+          );
+        }
         shape(_gear, _gear, 1.9);
     }
   }
 
+  static double _mix(double a, double b, double t) => a + (b - a) * t;
+
+  // The house crouches, springs up, and settles on its base.
+  void _hop(
+    void Function(
+      Offset pivot, {
+      double y,
+      double degrees,
+      double sx,
+      double sy,
+    })
+    about,
+  ) {
+    const crouch = (y: 0.0, degrees: -4.0, sx: 1.14, sy: .84);
+    const leap = (y: -3.5, degrees: 3.5, sx: .92, sy: 1.11);
+    const rest = (y: 0.0, degrees: 0.0, sx: 1.0, sy: 1.0);
+    final (a, b, t) = anim < .26
+        ? (rest, crouch, Curves.easeOutCubic.transform(anim / .26))
+        : anim < .6
+        ? (crouch, leap, Curves.easeOutCubic.transform((anim - .26) / .34))
+        : (leap, rest, Curves.easeOutBack.transform((anim - .6) / .4));
+    about(
+      const Offset(12, 20),
+      y: _mix(a.y, b.y, t),
+      degrees: _mix(a.degrees, b.degrees, t),
+      sx: _mix(a.sx, b.sx, t),
+      sy: _mix(a.sy, b.sy, t),
+    );
+  }
+
   @override
   bool shouldRepaint(_TabGlyph old) =>
-      old.index != index || old.color != color || old.fill != fill;
+      old.index != index ||
+      old.color != color ||
+      old.fill != fill ||
+      old.anim != anim;
 }

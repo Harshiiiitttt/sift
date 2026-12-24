@@ -361,11 +361,19 @@ class _SessionPageState extends ConsumerState<SessionPage> {
 // What is waiting to be deleted, and how much space that would free. It gives a
 // small nudge when something is added.
 class QueueButton extends StatefulWidget {
-  const QueueButton(this.marked, this.onTap, {super.key, this.weight = true});
+  const QueueButton(
+    this.marked,
+    this.onTap, {
+    super.key,
+    this.weight = true,
+    this.soft = false,
+  });
   final MediaTotals marked;
   final VoidCallback onTap;
   // Whether to show the size beside the count.
   final bool weight;
+  // On soft red, for pages where it is a way in rather than a running total.
+  final bool soft;
   @override
   State<QueueButton> createState() => _QueueButtonState();
 }
@@ -402,11 +410,17 @@ class _QueueButtonState extends State<QueueButton>
     final c = context.ink;
     final marked = widget.marked;
     const tooltip = 'Review marked items';
+    final ink = widget.soft ? c.dangerText : c.text;
+    final tall = !widget.soft
+        ? 32.0
+        : widget.weight
+        ? 34.0
+        : 36.0;
     if (marked.count == 0) {
       return RoundButton(
         quiet: true,
         tooltip: tooltip,
-        icon: const SiftIcon(Glyph.trash, size: 20),
+        icon: SiftIcon(Glyph.trash, size: widget.soft ? 17 : 20),
         onPressed: widget.onTap,
       );
     }
@@ -426,13 +440,13 @@ class _QueueButtonState extends State<QueueButton>
           child: TextButton(
             onPressed: widget.onTap,
             style: TextButton.styleFrom(
-              // Drawn 32 high. The padded target around it is 48.
-              minimumSize: const Size(48, 32),
+              // Drawn at this height. The padded target around it is 48.
+              minimumSize: Size(48, tall),
               tapTargetSize: MaterialTapTargetSize.padded,
               visualDensity: VisualDensity.standard,
               padding: const EdgeInsets.symmetric(horizontal: 10),
-              backgroundColor: c.well,
-              foregroundColor: c.text,
+              backgroundColor: widget.soft ? c.blush : c.well,
+              foregroundColor: ink,
               shape: const StadiumBorder(),
             ),
             child: ConstrainedBox(
@@ -444,7 +458,15 @@ class _QueueButtonState extends State<QueueButton>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SiftIcon(Glyph.trash, size: 14, color: c.dangerText),
+                    SiftIcon(
+                      Glyph.trash,
+                      size: !widget.soft
+                          ? 14
+                          : widget.weight
+                          ? 16
+                          : 17,
+                      color: c.dangerText,
+                    ),
                     const SizedBox(width: 6),
                     Text.rich(
                       TextSpan(
@@ -452,14 +474,22 @@ class _QueueButtonState extends State<QueueButton>
                         children: [
                           if (size != null)
                             TextSpan(
-                              text: ' · $size',
-                              style: style(13, 500, c.muted),
+                              text: ' · $size${widget.soft ? " ›" : ""}',
+                              style: style(
+                                13,
+                                500,
+                                widget.soft ? ink : c.muted,
+                              ),
                             ),
                         ],
                       ),
                       semanticsLabel:
                           '${marked.count} marked, ${marked.weight} estimated savings',
-                      style: style(13, 650, c.text).tabular,
+                      style: style(
+                        widget.soft && !widget.weight ? 14.5 : 13,
+                        650,
+                        ink,
+                      ).tabular,
                     ),
                   ],
                 ),

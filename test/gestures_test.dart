@@ -156,6 +156,7 @@ void main() {
         tester,
         900,
         (_) => const Scaffold(body: LibraryPage()),
+        before: (s) => s.set('libraryLayout', 'square'),
       );
       await real(tester);
       await tester.pumpAndSettle();
@@ -216,9 +217,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(scroll.offset, greaterThan(at + 100));
 
-      // The button reaches every size without a pinch.
+      // Tapping the chosen layout again reaches every size without a pinch.
       for (final columns in [3, 4, 5, 2]) {
-        await tester.tap(find.byTooltip('Grid size'));
+        await tester.tap(find.text('Square'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
         expect(tester.takeException(), isNull);
@@ -255,6 +256,9 @@ void main() {
       await real(tester);
       final view = tester.widget<PhotoView>(find.byType(PhotoView));
       final photo = view.controller!;
+      for (int i = 0; i < 20 && photo.scale == null; i++) {
+        await real(tester);
+      }
       final fit = photo.scale!;
       final center = tester.getCenter(find.byType(PhotoView));
       Future<void> twice(Offset at) async {
@@ -433,7 +437,7 @@ void main() {
     expect(find.text('9.0 MB'), findsNothing);
     await tester.pump(const Duration(milliseconds: 900));
     expect(find.text('9.0 MB'), findsOneWidget);
-    expect(find.text('12.0 MB est.'), findsOneWidget);
+    expect(find.text('12.0 MB  reclaimable'), findsOneWidget);
     // The size pill stretches across, then takes one place.
     await tester.runAsync(() => s.set('limit', 25));
     await tester.pumpAndSettle();

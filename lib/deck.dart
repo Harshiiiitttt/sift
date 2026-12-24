@@ -386,7 +386,9 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         dropStart = -MediaQuery.sizeOf(context).height * .45;
         offset = Offset(0, dropStart!);
       } else {
-        offset = Offset((undone == left ? -1 : 1) * width * .85, -24);
+        // Just past the edge it left by. Its tilt follows the distance.
+        final edge = (MediaQuery.sizeOf(context).width + width) / 2;
+        offset = Offset((undone == left ? -1 : 1) * edge, -24);
       }
       await move(Offset.zero, duration: Motion.undo);
     } on TickerCanceled {
@@ -573,12 +575,12 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
               builder: (context, zoom, _) {
                 // The caption sits right under the card, so leave it room.
                 final room = box.maxHeight - (below ? line + 8 : 0);
-                // 14 at each side, or 8 in focus mode.
+                // Leaves the fanned cards room to show at both sides.
                 width = math.min(
-                  465 + 55 * zoom,
-                  math.min(box.maxWidth - 28 + 12 * zoom, room * .8),
+                  435 + 55 * zoom,
+                  math.min((box.maxWidth - 28 + 12 * zoom) * .94, room * .75),
                 );
-                final h = math.min(width * 1.65, room * .98);
+                final h = math.min(width * 1.65, room * .92);
                 final card = Semantics(
                   label:
                       'Swipe left to ${label(left).toLowerCase()}, right to ${label(right).toLowerCase()}, up to favourite.',
@@ -796,12 +798,6 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
                 fit: StackFit.expand,
                 children: [
                   RepaintBoundary(child: widget.cards[i]),
-                  if (depth > 0)
-                    ColoredBox(
-                      color: context.ink.veil.withValues(
-                        alpha: context.ink.veil.a * math.min(1, depth),
-                      ),
-                    ),
                   if (context.ink == InkSet.dark)
                     IgnorePointer(
                       child: DecoratedBox(

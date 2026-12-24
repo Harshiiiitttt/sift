@@ -268,7 +268,17 @@ void main() {
         expect(find.text(word), findsNothing);
       }
       final photo = tester.getRect(find.byType(MediaTile).last);
-      expect((photo.left, photo.right), (14, 376));
+      // Six percent inside the 14 margins, centred.
+      expect(photo.width, closeTo(362 * .94, .1));
+      expect(photo.center.dx, closeTo(195, .1));
+      // The photos behind are shown as they are.
+      expect(
+        find.descendant(
+          of: find.byType(Deck),
+          matching: find.byType(ColoredBox),
+        ),
+        findsNWidgets(3),
+      );
       expect(find.text('Dec 22, 2025 · 1.0 MB · Camera'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await capture(tester, 'redesign-session-$name');

@@ -297,6 +297,27 @@ class Sift extends ChangeNotifier {
   List<Media> _anniversaries = const [];
   String _anniversaryKey = '';
   List<Media> get onThisDay => memoriesOn(DateTime.now());
+  // The same day in earlier years, whether or not it has been reviewed.
+  List<Media> get anniversaries {
+    memoriesOn(DateTime.now());
+    return _anniversaries;
+  }
+
+  // Whether a session could still offer this item.
+  bool isOpen(Media m) => !states.containsKey(m.key) && _listed(m);
+  bool _listed(Media m) =>
+      !isProtected(m) && (!m.video || flag('videos', true));
+  // Progress through everything a session could offer from these items.
+  ({int done, int total}) progress(Iterable<Media> items) {
+    int done = 0, total = 0;
+    for (final m in items) {
+      if (!_listed(m)) continue;
+      total++;
+      if (states.containsKey(m.key)) done++;
+    }
+    return (done: done, total: total);
+  }
+
   List<Media> memoriesOn(DateTime now) {
     final key = '$revision/${dayKey(now)}';
     if (key != _anniversaryKey) {

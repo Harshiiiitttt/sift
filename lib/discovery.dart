@@ -52,6 +52,9 @@ class Discovery extends ChangeNotifier {
   static const _rest = Duration(milliseconds: 32);
   // Long enough to cover a fling or a transition after the finger lifts.
   static const _quiet = Duration(milliseconds: 1800);
+  // Results are announced in batches, at most this often while a scan runs.
+  static const _batch = 300;
+  final _announced = Stopwatch();
   final _touched = Stopwatch();
   void touch() => _touched
     ..reset()
@@ -396,11 +399,18 @@ class Discovery extends ChangeNotifier {
           _advance(mode);
         }
         // Repaint less often when nobody is waiting for the results.
-        final due = timer.elapsedMilliseconds >= (warming ? 1000 : 180);
+        final due = timer.elapsedMilliseconds >= (warming ? 1000 : _batch);
         if (_dirty.length >= 12 || due) await _flush();
-        if (first || due) {
+        // A scan can stop and start many times a second, so the first result
+        // of a run also waits its turn.
+        final early =
+            _announced.isRunning && _announced.elapsedMilliseconds < _batch;
+        if (due || first && !early) {
           first = false;
           timer.reset();
+          _announced
+            ..reset()
+            ..start();
           notifyListeners();
         }
         if (epoch != _epoch) break;

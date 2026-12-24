@@ -79,6 +79,7 @@ class HomePage extends ConsumerWidget {
               else ...[
                 _Storage(s),
                 _LivingStage(s),
+                if (s.months.length > 1) HomeMonths(s),
               ],
             ],
           ),
@@ -225,6 +226,7 @@ class _LivingStageState extends State<_LivingStage>
   _Act act = _Act.now;
   // The hand being put away while the next one is dealt.
   List<Media> leaving = const [];
+  _Act leavingAct = _Act.now;
   List<Media> shown = const [];
   bool first = true;
   late final AnimationController deal;
@@ -245,7 +247,16 @@ class _LivingStageState extends State<_LivingStage>
     super.didChangeDependencies();
     if (context.still) deal.value = 1;
     prepare();
+    // Other tabs may have pushed these photos out of memory meanwhile.
+    final seen = TickerMode.of(context);
+    if (seen && !visible) {
+      warmed = '';
+      warm();
+    }
+    visible = seen;
   }
+
+  bool visible = true;
 
   @override
   void didUpdateWidget(_LivingStage old) {
@@ -271,15 +282,16 @@ class _LivingStageState extends State<_LivingStage>
   void warm() {
     final cards = {
       for (final slot in all)
-        for (final m in slot.cards) m.scanKey: m,
+        for (final (i, m) in slot.cards.indexed)
+          '${m.scanKey}/${_Hand.side(i)}': Thumbnail(m, _Hand.side(i)),
     };
     final id = cards.keys.join(' ');
     if (warmed == id) return;
     warmed = id;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || warmed != id) return;
-      for (final m in cards.values) {
-        precacheImage(Thumbnail(m, _Hand.side), context, onError: (_, _) {});
+      for (final image in cards.values) {
+        precacheImage(image, context, onError: (_, _) {});
       }
     });
   }
@@ -302,6 +314,7 @@ class _LivingStageState extends State<_LivingStage>
     if (s.flag('haptic', true)) HapticFeedback.selectionClick();
     setState(() {
       leaving = shown;
+      leavingAct = act;
       first = false;
       act = next;
     });
@@ -511,10 +524,12 @@ class _LivingStageState extends State<_LivingStage>
         if (all.length > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
-            child: SlideSwitch(
-              [for (final e in all) e.tab],
-              all.indexOf(now),
-              (i) => choose(all[i].act),
+            child: RepaintBoundary(
+              child: SlideSwitch(
+                [for (final e in all) e.tab],
+                all.indexOf(now),
+                (i) => choose(all[i].act),
+              ),
             ),
           ),
         Semantics(
@@ -532,12 +547,17 @@ class _LivingStageState extends State<_LivingStage>
                 child: SizedBox(
                   height: height,
                   child: Center(
-                    child: _Hand(
-                      deal,
-                      shown,
-                      leaving,
-                      first: first,
-                      size: Size(math.min(width * .82, height * .96), height),
+                    // Moving cards must not redraw the text around them.
+                    child: RepaintBoundary(
+                      child: _Hand(
+                        deal,
+                        shown,
+                        leaving,
+                        name: now.act.name,
+                        leavingName: leavingAct.name,
+                        first: first,
+                        size: Size(math.min(width * .82, height * .96), height),
+                      ),
                     ),
                   ),
                 ),
@@ -578,7 +598,7 @@ class _LivingStageState extends State<_LivingStage>
                 ),
               ),
               space,
-              _Ring(now.progress),
+              RepaintBoundary(child: _Ring(now.progress)),
             ],
           ),
         ),
@@ -612,47 +632,194 @@ class _LivingStageState extends State<_LivingStage>
             ],
           ),
         ),
-        if (s.months.length > 1)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            child: Column(
-              children: [
-                const Divider(),
-                Semantics(
-                  button: true,
-                  child: InkWell(
-                    onTap: () => context.push('/months'),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
-                      child: Row(
+      ],
+    );
+  }
+}
+
+// The latest months, below the way to all of them. Apart from the stage above,
+// so choosing a tab there leaves them alone.
+class HomeMonths extends StatelessWidget {
+  const HomeMonths(this.s, {super.key});
+  final Sift s;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final groups = s.months.values.where((g) => g.isNotEmpty).take(6).toList();
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Column(
+            children: [
+              const Divider(),
+              Semantics(
+                button: true,
+                child: InkWell(
+                  onTap: () => context.push('/months'),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'All months',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style(14, 600, c.text),
+                          ),
+                        ),
+                        Text(
+                          tally(s.months.length, 'month'),
+                          style: style(13, 500, c.muted).tabular,
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          LucideIcons.chevronRight,
+                          size: 16,
+                          color: c.muted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        GridView.builder(
+          shrinkWrap: true,
+          primary: false,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+          ),
+          itemCount: groups.length,
+          itemBuilder: (context, i) =>
+              MonthThumb(groups[i], s, key: ValueKey(groups[i].first.month)),
+        ),
+      ],
+    );
+  }
+}
+
+class MonthThumb extends StatelessWidget {
+  const MonthThumb(this.group, this.s, {super.key});
+  final List<Media> group;
+  final Sift s;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final date = group.first.date;
+    final name = DateFormat.yMMMM().format(date);
+    final done = s.reviewedIn(group), total = group.length;
+    final complete = done == total && done > 0;
+    final corners = BorderRadius.circular(14);
+    void open() => begin(context, s, name, group);
+    return Semantics(
+      button: true,
+      label: '$name, $done of $total reviewed',
+      onTap: open,
+      excludeSemantics: true,
+      child: Press(
+        child: GestureDetector(
+          onTap: open,
+          child: Container(
+            foregroundDecoration: c == InkSet.dark
+                ? BoxDecoration(
+                    borderRadius: corners,
+                    border: Border.all(color: c.line),
+                  )
+                : null,
+            child: ClipRRect(
+              borderRadius: corners,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MediaTile(group.first, size: 280, duration: false),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [.4, 1],
+                        colors: [
+                          Colors.black.withValues(alpha: 0),
+                          Colors.black.withValues(alpha: .78),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 9,
+                    right: 6,
+                    bottom: 7,
+                    child: MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.3,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
                             child: Text(
-                              'All months',
+                              DateFormat.yMMM().format(date),
                               maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: style(14, 600, c.text),
+                              style: style(12.5, 650, c.pick).tabular,
                             ),
                           ),
-                          Text(
-                            tally(s.months.length, 'month'),
-                            style: style(13, 500, c.muted).tabular,
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            LucideIcons.chevronRight,
-                            size: 16,
-                            color: c.muted,
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              complete ? 'Done' : '$done / $total',
+                              maxLines: 1,
+                              style: style(
+                                10.5,
+                                500,
+                                c.pick.withValues(alpha: .82),
+                              ).tabular,
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                ),
-              ],
+                  Positioned(
+                    top: 7,
+                    right: 7,
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.onMedia.bg.withValues(alpha: .52),
+                      ),
+                      // The light lime in both themes, to show on the disc.
+                      child: complete
+                          ? Icon(
+                              LucideIcons.check,
+                              size: 14,
+                              color: c.onMedia.lime,
+                            )
+                          : CustomPaint(
+                              painter: _RingPainter(
+                                done / total,
+                                c.pick.withValues(alpha: .3),
+                                c.onMedia.lime,
+                                width: 2,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-      ],
+        ),
+      ),
     );
   }
 }
@@ -664,86 +831,108 @@ class _Hand extends StatelessWidget {
     this.deal,
     this.cards,
     this.leaving, {
+    required this.name,
+    required this.leavingName,
     required this.first,
     required this.size,
   });
   final Animation<double> deal;
   final List<Media> cards, leaving;
+  // Which tab each hand belongs to. Its cards are known by it, so a photo on
+  // its way out is the same widget that came in, still holding its picture.
+  final String name, leavingName;
   // The first hand fans out from behind the front card.
   final bool first;
   final Size size;
-  // Pixels each photo is decoded at, here and when warming the next hand.
-  static const side = 640;
+  // Pixels a photo is decoded at, here and when warming the next hand. The two
+  // tucked behind show little of themselves.
+  static int side(int place) => place == 0 ? 512 : 320;
 
-  // Painted once. The deal only moves the finished layer.
-  Widget card(BuildContext context, Media? m) {
+  // Painted once. The deal only moves and fades the finished layer.
+  Widget card(
+    BuildContext context,
+    Media? m,
+    int place,
+    Animation<double> opacity,
+  ) {
     final c = context.ink;
-    return RepaintBoundary(
-      child: Container(
-        width: size.width,
-        height: size.height,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          color: c.well,
-          boxShadow: c == InkSet.dark
+    return FadeTransition(
+      opacity: opacity,
+      child: RepaintBoundary(
+        child: Container(
+          width: size.width,
+          height: size.height,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            color: c.well,
+            boxShadow: c == InkSet.dark
+                ? null
+                : [
+                    BoxShadow(
+                      color: c.scrim.withValues(alpha: .1),
+                      offset: const Offset(0, 6),
+                      blurRadius: 18,
+                    ),
+                  ],
+          ),
+          // Keeps dark photos apart where they overlap.
+          foregroundDecoration: c == InkSet.dark
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: c.line),
+                )
+              : null,
+          child: m == null
               ? null
-              : [
-                  BoxShadow(
-                    color: c.scrim.withValues(alpha: .1),
-                    offset: const Offset(0, 6),
-                    blurRadius: 18,
-                  ),
-                ],
+              : MediaTile(m, size: side(place), radius: 22, duration: false),
         ),
-        // Keeps dark photos apart where they overlap.
-        foregroundDecoration: c == InkSet.dark
-            ? BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: c.line),
-              )
-            : null,
-        child: m == null
-            ? null
-            : MediaTile(m, size: side, radius: 22, duration: false),
       ),
     );
   }
 
+  static final _smooth = CurveTween(curve: Curves.easeOutCubic);
+
   @override
   Widget build(BuildContext context) {
-    final front = card(context, cards.firstOrNull);
-    final sides = [
-      for (int i = 1; i < 3; i++)
-        i < cards.length ? card(context, cards[i]) : null,
+    const full = AlwaysStoppedAnimation(1.0);
+    final arriving = first ? full : deal.drive(_smooth);
+    final going = deal.drive(Tween(begin: 1.0, end: 0.0).chain(_smooth));
+    final rising = first
+        ? full
+        : deal.drive(CurveTween(curve: const Interval(0, 1 / 3)));
+    List<(Key, Widget)> hand(
+      String name,
+      List<Media> cards,
+      Animation<double> front,
+      Animation<double> sides,
+    ) => [
+      for (final (i, m) in cards.take(3).indexed)
+        (
+          ValueKey('$name-${m.scanKey}'),
+          card(context, m, i, i == 0 ? front : sides),
+        ),
     ];
-    final old = leaving.isEmpty ? null : card(context, leaving.first);
-    final oldSides = [
-      for (int i = 1; i < 3; i++)
-        i < leaving.length ? card(context, leaving[i]) : null,
-    ];
+    final now = hand(name, cards, rising, arriving);
+    if (now.isEmpty) {
+      now.add((const ValueKey('empty'), card(context, null, 0, full)));
+    }
+    final before = first || name == leavingName
+        ? const <(Key, Widget)>[]
+        : hand(leavingName, leaving, going, full);
     Widget place(
-      Widget? child, {
+      (Key, Widget) card, {
       double x = 0,
       double y = 0,
       double degrees = 0,
       double scale = 1,
-      double opacity = 1,
-    }) => child == null || opacity <= 0
-        ? const SizedBox.shrink()
-        : Transform.translate(
-            offset: Offset(x, y),
-            child: Transform.rotate(
-              angle: degrees * math.pi / 180,
-              alignment: Alignment.bottomCenter,
-              child: Transform.scale(
-                scale: scale,
-                alignment: Alignment.bottomCenter,
-                child: opacity >= 1
-                    ? child
-                    : Opacity(opacity: opacity, child: child),
-              ),
-            ),
-          );
+    }) => Transform(
+      key: card.$1,
+      alignment: Alignment.bottomCenter,
+      transform: Matrix4.translationValues(x, y, 0)
+        ..rotateZ(degrees * math.pi / 180)
+        ..scaleByDouble(scale, scale, 1, 1),
+      child: card.$2,
+    );
     return SizedBox.fromSize(
       size: size,
       child: AnimatedBuilder(
@@ -753,44 +942,38 @@ class _Hand extends StatelessWidget {
           final arrive = Curves.easeOutBack.transform(t);
           final smooth = Curves.easeOutCubic.transform(t);
           final spread = first ? arrive : 1 + .2 * math.sin(math.pi * t);
-          List<Widget> fan(List<Widget?> cards, double opacity) => [
-            place(
-              cards[0],
-              x: -34 * spread,
-              degrees: -5.2 * spread,
-              scale: .9,
-              opacity: opacity,
-            ),
-            place(
-              cards[1],
-              x: 34 * spread,
-              degrees: 5 * spread,
-              scale: .9,
-              opacity: opacity,
-            ),
-          ];
+          Iterable<Widget> fan(List<(Key, Widget)> cards) sync* {
+            for (final (i, card) in cards.skip(1).indexed) {
+              yield place(
+                card,
+                x: (i == 0 ? -34 : 34) * spread,
+                degrees: (i == 0 ? -5.2 : 5) * spread,
+                scale: .9,
+              );
+            }
+          }
+
+          final under = t < 1 ? before : const <(Key, Widget)>[];
           return Stack(
             clipBehavior: Clip.none,
             children: [
-              if (!first && t < 1) ...fan(oldSides, 1),
-              ...fan(sides, first ? 1 : smooth),
-              if (!first && t < 1)
+              ...fan(under),
+              ...fan(now),
+              if (under.isNotEmpty)
                 place(
-                  old,
+                  under.first,
                   x: -40 * smooth,
                   y: 10 * smooth,
                   degrees: -5.5 * smooth,
                   scale: 1 - .1 * smooth,
-                  opacity: 1 - smooth,
                 ),
               first
-                  ? place(front)
+                  ? place(now.first)
                   : place(
-                      front,
+                      now.first,
                       y: 22 * (1 - arrive),
                       degrees: 3.5 * (1 - arrive),
                       scale: .9 + .1 * arrive,
-                      opacity: (t * 3).clamp(0.0, 1.0),
                     ),
             ],
           );
@@ -837,12 +1020,11 @@ class _Ring extends StatelessWidget {
 }
 
 class _RingPainter extends CustomPainter {
-  const _RingPainter(this.value, this.track, this.color);
-  final double value;
+  const _RingPainter(this.value, this.track, this.color, {this.width = 2.8});
+  final double value, width;
   final Color track, color;
   @override
   void paint(Canvas canvas, Size size) {
-    const width = 2.8;
     final pen = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = width

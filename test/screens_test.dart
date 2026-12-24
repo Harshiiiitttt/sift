@@ -208,6 +208,11 @@ void main() {
 
   // Goes to a pushed page's stand-in, checks it, and comes back.
   Future<void> leads(WidgetTester tester, Finder from, String to) async {
+    // The top of a page is let go once it has scrolled well past.
+    if (from.evaluate().isEmpty) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
+      await tester.pumpAndSettle();
+    }
     await tester.ensureVisible(from);
     await tester.pumpAndSettle();
     await tester.tap(from);
@@ -346,6 +351,8 @@ void main() {
       await leads(tester, find.text('All months'), '/months');
 
       // Shuffle left the newest unfinished session. The other tabs are unmoved.
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
+      await tester.pumpAndSettle();
       await tester.tap(labelled('On this day'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
@@ -363,6 +370,8 @@ void main() {
         find.text('Sift 2 memories'),
         '/session On this day · ',
       );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
+      await tester.pumpAndSettle();
       await tester.tap(labelled('Latest'));
       await tester.pumpAndSettle();
       expect(find.text('November 2025'), findsOneWidget);

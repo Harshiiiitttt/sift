@@ -539,6 +539,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     settling.dispose();
     edge.dispose();
     input.dispose();
+    strip.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -548,6 +549,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     selected.clear();
     picking = false;
     if (scroll.hasClients) scroll.jumpTo(0);
+  }
+
+  // The chosen pill comes straight after All, where it can always be seen.
+  final strip = ScrollController();
+  List<Collection> get pills => [
+    Collection.all,
+    if (tab != Collection.all) tab,
+    for (final c in Collection.values)
+      if (c != Collection.all && c != tab) c,
+  ];
+  void rewind() {
+    if (!strip.hasClients || strip.offset == 0) return;
+    if (context.still) {
+      strip.jumpTo(0);
+    } else {
+      strip.animateTo(0, duration: Motion.filter, curve: Curves.easeOutCubic);
+    }
   }
 
   void switchTab(Collection c) {
@@ -564,6 +582,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       search = '';
       input.clear();
     });
+    rewind();
     if (c == Collection.albums) openAlbums();
   }
 
@@ -983,18 +1002,21 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                   ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
+                    controller: strip,
                     padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
                     child: Row(
                       children: [
-                        for (final value in Collection.values) ...[
+                        for (final value in pills) ...[
                           FilterPill(
+                            key: ValueKey(value),
                             value.label,
                             selected: value == tab,
                             onTap: () {
                               if (s.flag('haptic', true)) {
                                 HapticFeedback.selectionClick();
                               }
-                              switchTab(value);
+                              // Tapping the chosen one again lets it go.
+                              switchTab(value == tab ? Collection.all : value);
                             },
                           ),
                           const SizedBox(width: 8),

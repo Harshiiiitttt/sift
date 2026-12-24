@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:sift/browse.dart';
@@ -194,6 +195,25 @@ void main() {
   Finder shot(Media m) => find.byKey(ValueKey('shot-${m.key}'));
   Finder all(String id) => find.byKey(ValueKey('all-$id'));
 
+  // One line under the figure, and sizes beside their set rather than below.
+  void uncluttered(WidgetTester tester) {
+    expect(find.textContaining('Tap to mark'), findsNothing);
+    expect(find.textContaining('unavailable'), findsNothing);
+    expect(find.textContaining('Scanning'), findsNothing);
+    for (final e in find.textContaining(RegExp(r'^Set \d')).evaluate()) {
+      final title = tester.getRect(find.byWidget(e.widget));
+      final row = find
+          .ancestor(of: find.byWidget(e.widget), matching: find.byType(Row))
+          .first;
+      final size = tester.getRect(
+        find.descendant(of: row, matching: find.textContaining('B')).first,
+      );
+      expect(size.left, greaterThanOrEqualTo(title.right));
+      expect(size.height, lessThan(30));
+      expect((size.center.dy - title.center.dy).abs(), lessThan(4));
+    }
+  }
+
   List<Media> gallery() => [
     for (int i = 0; i < 12; i++) Item(i, video: i >= 2 && i < 5),
     for (int i = 12; i < 40; i++)
@@ -232,8 +252,9 @@ void main() {
       await work(tester);
       final m = s.media;
       expect(find.byType(Panel), findsNothing);
-      expect(find.textContaining('Set 1 · 2 identical'), findsOneWidget);
-      expect(find.text('Tap to mark · 3 exact sets'), findsOneWidget);
+      expect(find.text('Set 1 · 2'), findsOneWidget);
+      expect(find.text('3 sets · 4 extras'), findsOneWidget);
+      uncluttered(tester);
       // The oldest copy leads as the original.
       expect(
         find.descendant(of: shot(m[1]), matching: find.text('Original')),
@@ -298,6 +319,23 @@ void main() {
       await work(tester);
       final m = s.media;
       expect(find.text('Best'), findsNWidgets(2));
+      expect(find.text('2 sets'), findsOneWidget);
+      uncluttered(tester);
+      // Each tag stands on a dark pill of its own.
+      final pill =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .ancestor(
+                          of: find.text('Best').first,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as ShapeDecoration;
+      expect(pill.color, Colors.black.withValues(alpha: .72));
+      expect(pill.shape, isA<StadiumBorder>());
       await tester.tap(all('a'));
       await work(tester);
       expect((marked(tester, m[0]), marked(tester, m[1])), (true, true));
@@ -344,6 +382,8 @@ void main() {
       final m = s.media;
       expect(find.textContaining('December 2026'), findsOneWidget);
       expect(find.text('Sift 19 photos'), findsOneWidget);
+      expect(find.text('19 blurry shots'), findsOneWidget);
+      uncluttered(tester);
       await tester.tap(shot(m[5]));
       await work(tester);
       expect(marked(tester, m[5]), true);
@@ -564,6 +604,242 @@ void main() {
     });
   }
 
+  for (final (ink, theme) in const [
+    (InkSet.light, 'light'),
+    (InkSet.dark, 'dark'),
+  ]) {
+    testWidgets('a finished category cheers and leads on ($theme)', (
+      tester,
+    ) async {
+      for (final (size, text) in const [
+        (Size(390, 844), 1.0),
+        (Size(320, 568), 2.0),
+      ]) {
+        // Few, and of different sizes, so the scan is short and finds no copies.
+        final s = await open(tester, [
+          for (int i = 0; i < 6; i++) Item(i, size: 1000000 + i),
+        ], size);
+        for (final (mode, title) in const [
+          (SmartMode.blur, 'Blurry shots cleared'),
+          (SmartMode.similar, 'All lookalikes sorted'),
+          (SmartMode.duplicates, 'Zero duplicates left'),
+        ]) {
+          if (mode == SmartMode.blur) {
+            // Until the scan is over, nothing claims to be finished.
+            await show(tester, s, SmartPage(mode), ink: ink, text: text);
+            await work(tester);
+            expect(find.text(title), findsNothing);
+          }
+          final app = GoRouter(
+            initialLocation: '/clean',
+            routes: [
+              GoRoute(
+                path: '/clean',
+                builder: (context, _) => TextButton(
+                  onPressed: () => context.push('/smart'),
+                  child: const Text('Open'),
+                ),
+                routes: const [],
+              ),
+              GoRoute(path: '/smart', builder: (_, _) => SmartPage(mode)),
+              GoRoute(
+                path: '/session',
+                builder: (_, state) =>
+                    Text('Session ${(state.extra! as Round).label}'),
+              ),
+            ],
+          );
+          await tester.pumpWidget(
+            RepaintBoundary(
+              key: boundary,
+              child: ProviderScope(
+                overrides: [siftProvider.overrideWith((ref) => s)],
+                child: MaterialApp.router(
+                  key: UniqueKey(),
+                  debugShowCheckedModeBanner: false,
+                  theme: ink.theme(),
+                  routerConfig: app,
+                  builder: (context, child) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(text)),
+                    child: child!,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.runAsync(() async {
+            s.discovery
+              ..start()
+              ..watch(boundary, mode);
+            for (int i = 0; i < 200 && s.discovery.busy(mode); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+            }
+            s.discovery.leave(boundary);
+          });
+          for (final found in s.discovery.groups.values) {
+            found.clear();
+          }
+          s.discovery.notifyListeners();
+          expect(s.discovery.busy(mode), false, reason: mode.name);
+          await tester.tap(find.text('Open'));
+          await tester.pumpAndSettle();
+          expect(find.text(title), findsOneWidget);
+          expect(find.text('No matches'), findsNothing);
+          expect(tester.takeException(), isNull, reason: '$title x$text');
+          await capture(tester, 'done-${mode.name}-$theme-$text');
+          await tester.ensureVisible(find.text('Back to Clean'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Back to Clean'));
+          await tester.pumpAndSettle();
+          expect(find.text('Open'), findsOneWidget);
+          await tester.tap(find.text('Open'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Sift recent photos'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Sift recent photos'));
+          await work(tester);
+          expect(find.text('Session Recent'), findsOneWidget);
+        }
+        await close(tester);
+      }
+    });
+
+    testWidgets('home ends with six square months ($theme)', (tester) async {
+      final s = await open(tester, [
+        for (int i = 0; i < 60; i++)
+          Item(i, date: DateTime(2026, 12 - i % 10, 12)),
+      ], const Size(390, 1100));
+      await tester.runAsync(
+        () => s.decide({
+          for (final m in s.media)
+            if (m.date.month == 12) m: Decision.keep,
+          s.media[1]: Decision.keep,
+        }),
+      );
+      await show(tester, s, const Scaffold(body: HomePage()), ink: ink);
+      await work(tester);
+      await tester.pumpAndSettle();
+      final tiles = find.byType(MonthThumb);
+      expect(tiles, findsNWidgets(6));
+      final row = tester.getRect(find.text('All months'));
+      for (int i = 0; i < 6; i++) {
+        final box = tester.getRect(tiles.at(i));
+        expect(box.width, closeTo(box.height, .01));
+        expect(box.top, greaterThan(row.bottom));
+      }
+      expect(find.text('Dec 2026'), findsOneWidget);
+      expect(find.text('Done'), findsOneWidget);
+      expect(find.text('1 / 6'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await capture(tester, 'home-months-$theme');
+      await close(tester);
+    });
+  }
+
+  testWidgets('the hand fades finished layers and keeps its cards', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final s = await open(tester, [
+      for (int i = 0; i < 9; i++)
+        Item(i, date: now.subtract(Duration(days: 40 + i))),
+      for (int i = 0; i < 6; i++)
+        Item(20 + i, date: DateTime(now.year - 3, now.month, now.day, i + 1)),
+    ]);
+    await show(tester, s, const Scaffold(body: HomePage()));
+    await work(tester);
+    await tester.pumpAndSettle();
+    final hand = find.byWidgetPredicate(
+      (w) =>
+          w is Semantics &&
+          (w.properties.label ?? '').startsWith(RegExp('Start sifting,|Sift ')),
+    );
+    final cards = find.descendant(
+      of: hand.first,
+      matching: find.byType(MediaTile),
+    );
+    expect(cards, findsNWidgets(3));
+    expect(
+      [for (final e in cards.evaluate()) (e.widget as MediaTile).size],
+      [320, 320, 512],
+    );
+    final front = tester.element(cards.last);
+    final key = ValueKey('now-${s.media.first.scanKey}');
+    expect(find.byKey(key), findsOneWidget);
+    await tester.tap(labelled('On this day'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    // Both hands are up. The one leaving is the very widget that was there.
+    expect(cards, findsNWidgets(6));
+    expect(front.mounted, true);
+    for (final e in cards.evaluate()) {
+      final card = find.byElementPredicate((x) => x == e);
+      expect(
+        find.ancestor(of: card, matching: find.byType(FadeTransition)),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(
+          of: hand.first,
+          matching: find.ancestor(of: card, matching: find.byType(Opacity)),
+        ),
+        findsNothing,
+      );
+    }
+    // Changing back part way keeps them too.
+    await tester.tap(labelled('Recent'));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(front.mounted, true);
+    // A scan reporting results reaches nothing on this page.
+    await tester.pumpAndSettle();
+    expect(cards, findsNWidgets(3));
+    s.discovery.notifyListeners();
+    expect(tester.binding.hasScheduledFrame, false);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  testWidgets('a chosen library pill follows All, and lets go when tapped', (
+    tester,
+  ) async {
+    final s = await open(tester, gallery());
+    await show(tester, s, const Scaffold(body: LibraryPage()));
+    await work(tester);
+    List<String> pills() => [
+      for (final e in find.byType(FilterPill).evaluate())
+        (e.widget as FilterPill).label,
+    ];
+    String chosen() => tester
+        .widgetList<FilterPill>(find.byType(FilterPill))
+        .singleWhere((p) => p.selected)
+        .label;
+    final order = [for (final c in Collection.values) c.label];
+    expect(pills(), order);
+    for (final label in ['Videos', 'Reviewed']) {
+      final pill = find.widgetWithText(FilterPill, label);
+      await tester.ensureVisible(pill);
+      await tester.pumpAndSettle();
+      await tester.tap(pill);
+      await work(tester);
+      expect(pills(), [
+        'All',
+        label,
+        ...order.where((e) => e != 'All' && e != label),
+      ]);
+      expect(chosen(), label);
+      // Back at the left edge, with both in sight.
+      expect(tester.getTopLeft(find.widgetWithText(FilterPill, 'All')).dx, 20);
+      await tester.tap(pill);
+      await work(tester);
+      expect(pills(), order);
+      expect(chosen(), 'All');
+    }
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
   testWidgets('smart pages and months fit narrow screens and large text', (
     tester,
   ) async {
@@ -615,7 +891,7 @@ void main() {
     // Every tab's photos are decoded before any other tab is chosen.
     for (final m in [s.media.first, s.anniversaries.first]) {
       expect(
-        PaintingBinding.instance.imageCache.containsKey(Thumbnail(m, 640)),
+        PaintingBinding.instance.imageCache.containsKey(Thumbnail(m, 512)),
         true,
       );
     }

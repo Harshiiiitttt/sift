@@ -170,6 +170,13 @@ void main() {
   Future<void> accept(WidgetTester tester, String button) async {
     await tester.tap(find.text(button));
     await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
+    expect(
+      find.textContaining('will be freed from your gallery'),
+      findsOneWidget,
+    );
+    expect(find.text('Cancel').hitTestable(), findsOneWidget);
     await tester.tap(find.text('Delete'));
     await tester.pump();
     // The dialog's own exit.
@@ -204,18 +211,20 @@ void main() {
       tester,
     ) async {
       final (s, gallery) = await queue(tester, ink: ink);
-      final full = width(tester, 0);
+      // Selected tiles already sit five percent inside their cells.
+      final cell = (390 - 32 - 10) / 2;
+      expect(width(tester, 0), closeTo(cell * .95, .5));
       final button = tester.getRect(find.byType(FilledButton));
-      final savings = tester.getRect(find.text('6 photos · est. savings'));
-      expect(savings.right, closeTo(button.right, 1));
+      expect(find.text('300 MB to free'), findsOneWidget);
+      expect(find.text('6 photos'), findsOneWidget);
       await capture(tester, '$name-0');
-      await accept(tester, 'Delete 6');
+      await accept(tester, 'Delete 6 items · 300 MB');
       expect(gallery.asked, 6);
       expect(find.byType(DeletionStatus), findsNothing);
-      expect(find.text('Removing 0 / 6…'), findsOneWidget);
+      expect(find.text('Deleting 0 of 6…'), findsOneWidget);
       expect(tester.getRect(find.byType(FilledButton)), button);
       expect(find.byType(LinearProgressIndicator), findsNothing);
-      expect(width(tester, 0), closeTo(full * .94, .5));
+      expect(find.text('6 items'), findsOneWidget);
       await capture(tester, '$name-1');
       // Nothing can be changed or left behind part way.
       await tester.tap(
@@ -233,13 +242,14 @@ void main() {
       expect(find.byType(MediaTile), findsNWidgets(6));
       expect(find.byType(DeletionStatus), findsNothing);
       await tester.pump(const Duration(milliseconds: 200));
-      expect(find.text('Removing 6 / 6…'), findsOneWidget);
       expect(opacity(tester, 0), lessThan(.4));
+      expect(width(tester, 0), lessThan(cell * .9));
       expect(opacity(tester, 5), 1);
       await capture(tester, '$name-2');
       await tester.pump(const Duration(milliseconds: 245));
       expect(opacity(tester, 5), 0);
-      expect(find.text('0 selected'), findsOneWidget);
+      expect(find.text('Deleting 6 of 6…'), findsOneWidget);
+      expect(find.text('0 items'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 20));
       await tester.pump();
       expect(find.byType(DeletionStatus), findsOneWidget);
@@ -248,7 +258,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(MediaTile), findsNothing);
       expect(find.text('Removed'), findsOneWidget);
-      expect(find.text('300 MB'), findsOneWidget);
+      // The figure at the top, and everything freed so far.
+      expect(find.text('300 MB'), findsNWidgets(2));
       expect(find.text('300 MB → 0 B'), findsOneWidget);
       expect(find.text('6 photos removed from gallery'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -262,14 +273,14 @@ void main() {
 
   testWidgets('a hundred photos leave as fast as eight', (tester) async {
     final (_, gallery) = await queue(tester, count: 100, marked: 100);
-    await accept(tester, 'Delete 100');
+    await accept(tester, 'Delete 100 items · 5.0 GB');
     gallery.answer.complete(100);
     await real(tester);
     await tester.pump(const Duration(milliseconds: 560));
     await tester.pump();
     expect(find.byType(DeletionStatus), findsOneWidget);
     await tester.pumpAndSettle();
-    expect(find.text('5.0 GB'), findsOneWidget);
+    expect(find.text('5.0 GB'), findsNWidgets(2));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -277,7 +288,7 @@ void main() {
     tester,
   ) async {
     final (s, gallery) = await queue(tester, count: 8);
-    await accept(tester, 'Delete 6');
+    await accept(tester, 'Delete 6 items · 300 MB');
     gallery.answer.complete(2);
     await real(tester);
     await tester.pump(const Duration(milliseconds: 230));
@@ -293,10 +304,10 @@ void main() {
     await tester.tap(find.text('Back to queue'));
     await tester.pumpAndSettle();
     expect(find.byType(MediaTile), findsNWidgets(4));
-    expect(find.text('Delete 4'), findsOneWidget);
+    expect(find.textContaining('Delete 4 items'), findsOneWidget);
     // A second attempt starts afresh and can be cancelled by the system.
     gallery.answer = Completer()..complete(0);
-    await accept(tester, 'Delete 4');
+    await accept(tester, 'Delete 4 items · 200 MB');
     await tester.pumpAndSettle();
     expect(find.text('Nothing removed'), findsOneWidget);
     expect(find.text('0 / 4'), findsOneWidget);
@@ -315,7 +326,7 @@ void main() {
   ) async {
     final (_, gallery) = await queue(tester, still: true);
     gallery.answer.complete(6);
-    await tester.tap(find.text('Delete 6'));
+    await tester.tap(find.text('Delete 6 items · 300 MB'));
     await tester.pump();
     await tester.pump();
     await tester.tap(find.text('Delete'));
@@ -323,7 +334,7 @@ void main() {
     await real(tester);
     // No time has passed on the animation clock.
     expect(find.text('Removed'), findsOneWidget);
-    expect(find.text('300 MB'), findsOneWidget);
+    expect(find.text('300 MB'), findsNWidgets(2));
     expect(find.text('Done').hitTestable(), findsOneWidget);
     expect(tester.hasRunningAnimations, false);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -357,6 +368,7 @@ void main() {
             120000000,
             () {},
             before: 400000000,
+            total: 140000000,
             milestone: 100000000,
             haptics: true,
           ),
@@ -374,16 +386,17 @@ void main() {
       '100 MB',
       '400 MB → 300 MB',
       '1 photo and 1 video removed from gallery',
-      'Items removed',
       '+120 MB',
       '100 MB freed',
+      '−100 MB freed',
+      'Total freed',
+      'Next: 500 MB',
       'Done',
     ]) {
       expect(find.text(text), findsOneWidget, reason: text);
     }
     expect(find.byType(Panel), findsNothing);
     expect(find.byType(Pill), findsNothing);
-    expect(tester.getTopLeft(find.text('Removed')).dx, 20);
   });
 
   for (final ink in [InkSet.dark, InkSet.light]) {

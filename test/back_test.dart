@@ -121,7 +121,9 @@ void main() {
 
   const warning = 'Press back again to exit';
 
-  testWidgets('back unwinds the library, then tabs, then home', (tester) async {
+  testWidgets('back unwinds the tab it is on and never changes tab', (
+    tester,
+  ) async {
     await launch(tester);
     // Android is told that the app will take Back, even at the very start.
     expect(
@@ -170,17 +172,26 @@ void main() {
     await back(tester);
     expect(find.text('12'), findsOneWidget);
     expect(tab(tester), 2);
-    await back(tester);
-    expect(tab(tester), 3);
-    await back(tester);
-    expect(tab(tester), 1);
-    await back(tester);
-    expect(tab(tester), 0);
+    expect(find.text(warning), findsNothing);
+    // Nothing is left to undo here, whichever tabs came before.
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text(warning), findsOneWidget);
+    expect(tab(tester), 2);
+    expect(exited(), false);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    // Changing tab by hand starts the count again.
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 300));
+    await to(tester, 'Home');
     expect(find.text('Sift memories'), findsOneWidget);
     await back(tester);
     expect(find.text('Start sifting'), findsOneWidget);
-    expect(find.text(warning), findsNothing);
     expect(exited(), false);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text(warning), findsNothing);
 
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 500));

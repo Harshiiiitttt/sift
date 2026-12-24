@@ -219,7 +219,11 @@ void main() {
 
       // Tapping the chosen layout again reaches every size without a pinch.
       for (final columns in [3, 4, 5, 2]) {
-        await tester.tap(find.text('Square'));
+        await tester.tap(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == 'Square grid layout',
+          ),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
         expect(tester.takeException(), isNull);

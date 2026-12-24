@@ -208,7 +208,11 @@ void main() {
       expect(third.height, closeTo(cell, .01));
       expect(tile(tester, 3).height, closeTo(cell / 1.68, .01));
 
-      await tester.tap(find.text('Square'));
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == 'Square grid layout',
+        ),
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 120));
       final part = tile(tester, 0);
@@ -218,15 +222,30 @@ void main() {
       expect(s.prefs['libraryLayout'], 'square');
       expect(tile(tester, 0).size, const Size(128, 128));
       expect(tile(tester, 3).left, 0);
-      await tester.tap(find.text('Dynamic'));
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Semantics && w.properties.label == 'Dynamic masonry layout',
+        ),
+      );
       await work(tester);
       expect(s.prefs['libraryLayout'], 'dynamic');
       expect(tile(tester, 0), first);
       // Again for more columns, and round to two.
-      await tester.tap(find.text('Dynamic'));
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Semantics && w.properties.label == 'Dynamic masonry layout',
+        ),
+      );
       await work(tester);
       expect(tile(tester, 0).width, closeTo((390 - 28 - 12) / 3, .01));
-      await tester.tap(find.text('Dynamic'));
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Semantics && w.properties.label == 'Dynamic masonry layout',
+        ),
+      );
       await work(tester);
       expect(tile(tester, 0), first);
 

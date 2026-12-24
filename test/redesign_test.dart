@@ -63,6 +63,7 @@ class FakeVideo extends VideoPlayerPlatform {
   final playing = <int>{};
   final disposed = <int>{};
   final seeks = <(int, Duration)>[];
+  final volumes = <int, double>{};
   @override
   Future<void> init() async {}
   @override
@@ -92,7 +93,8 @@ class FakeVideo extends VideoPlayerPlatform {
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
   @override
-  Future<void> setVolume(int playerId, double volume) async {}
+  Future<void> setVolume(int playerId, double volume) async =>
+      volumes[playerId] = volume;
   @override
   Future<void> setPlaybackSpeed(int playerId, double speed) async {}
   @override
@@ -285,7 +287,7 @@ void main() {
       await close(tester, s);
     });
 
-    testWidgets('review shows square tiles and a one-line dock ($name)', (
+    testWidgets('review shows square tiles and one floating pill ($name)', (
       tester,
     ) async {
       final s = await open(tester, [for (int i = 0; i < 12; i++) Item(i)]);
@@ -302,7 +304,7 @@ void main() {
       expect(grid.childAspectRatio, 1);
       // Inset inside its square cell while selected.
       final media = find.byType(MediaTile).first;
-      expect(tester.getSize(media), Size.square(cell - 6));
+      expect(tester.getRect(media).width, closeTo(cell * .95, .01));
 
       List<BoxDecoration> marks(String tooltip) => tester
           .widgetList<Container>(
@@ -330,14 +332,14 @@ void main() {
       );
       await tester.tap(find.byTooltip('Deselect').first);
       await tester.pumpAndSettle();
-      expect(tester.getSize(media), Size.square(cell));
+      expect(tester.getRect(media).width, closeTo(cell, .01));
       final ring = marks('Select').single;
       expect(ring.color, isNot(Colors.white));
       expect((ring.border! as Border).top.color, Colors.white);
-      expect(find.text('11 selected'), findsOneWidget);
+      expect(find.text('11 items'), findsOneWidget);
+      expect(find.text('11 photos'), findsOneWidget);
       expect(find.text('Select all'), findsOneWidget);
-      expect(find.text('Delete 11'), findsOneWidget);
-      expect(find.text('11 photos · est. savings'), findsOneWidget);
+      expect(find.text('Delete 11 items · 77.0 MB'), findsOneWidget);
       final button = tester.widget<FilledButton>(find.byType(FilledButton));
       expect(button.style!.backgroundColor!.resolve({}), ink.danger);
       expect(tester.takeException(), isNull);
@@ -390,7 +392,7 @@ void main() {
       }))!;
       await show(tester, s, const PendingPage(), text: text);
       await work(tester);
-      final label = find.text('Delete 120');
+      final label = find.textContaining('Delete 120 items');
       expect(
         tester
             .renderObject<RenderParagraph>(
@@ -523,6 +525,20 @@ void main() {
     expect(video.created, 2);
     expect(video.seeks, contains((2, const Duration(seconds: 7))));
     expect(video.playing, {2});
+
+    // Silent until asked, and silent again on request.
+    expect(video.volumes[2], 0);
+    expect(
+      tester.getSize(find.byTooltip('Unmute')).shortestSide,
+      greaterThanOrEqualTo(44),
+    );
+    await tester.tap(find.byTooltip('Unmute'));
+    await tester.pump();
+    expect(video.volumes[2], 1);
+    await tester.tap(find.byTooltip('Mute'));
+    await tester.pump();
+    expect(video.volumes[2], 0);
+    expect(find.byTooltip('Unmute'), findsOneWidget);
 
     // The card goes on from where the viewer stopped.
     video.positions[2] = const Duration(seconds: 19);

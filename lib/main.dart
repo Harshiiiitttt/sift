@@ -189,30 +189,14 @@ class _Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<_Shell> {
-  // Tabs to go back through, each once and newest last. Home starts it afresh.
-  final visited = <int>[0];
   // Runs while a second Back would leave the app.
   Timer? leaving;
   int get index => widget.shell.currentIndex;
 
-  void visit() {
-    if (index == 0) visited.clear();
-    visited
-      ..remove(index)
-      ..add(index);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    visit();
-  }
-
   @override
   void didUpdateWidget(_Shell old) {
     super.didUpdateWidget(old);
-    if (visited.last == index) return;
-    visit();
+    if (old.shell.currentIndex == index) return;
     leaving?.cancel();
     leaving = null;
   }
@@ -223,13 +207,10 @@ class _ShellState extends State<_Shell> {
     super.dispose();
   }
 
+  // Back undoes steps within the current tab only. Other tabs are places of
+  // their own, not steps on the way here.
   void back() {
     if (backSteps[index]?.call() ?? false) return;
-    if (index != 0) {
-      visited.remove(index);
-      widget.shell.goBranch(visited.lastOrNull ?? 0);
-      return;
-    }
     if (leaving?.isActive ?? false) {
       SystemNavigator.pop();
       return;
@@ -461,7 +442,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
                     ],
                   ),
                 ),
-                if (MediaQuery.sizeOf(context).height > 530) ...[
+                if (MediaQuery.sizeOf(context).height > 700) ...[
                   gap,
                   Text('Swipe. Sort. Sift.', style: style(30, 740)),
                   const SizedBox(height: 6),
@@ -472,6 +453,8 @@ class _WelcomeState extends ConsumerState<Welcome> {
                   semanticsLabel:
                       'Tutorial step ${(trial + 1).clamp(1, samples.length)} of ${samples.length}',
                 ),
+                const SizedBox(height: 12),
+                const _SwipeCues(),
                 Expanded(
                   child: trial == samples.length
                       ? Center(
@@ -588,6 +571,50 @@ class _WelcomeState extends ConsumerState<Welcome> {
               ),
             ),
           },
+        ),
+      ),
+    );
+  }
+}
+
+// What each swipe does, laid out in the direction it goes. Shown only here.
+class _SwipeCues extends StatelessWidget {
+  const _SwipeCues();
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return Padding(
+      padding: gutter,
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.3,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (icon, swipe, result, color) in [
+              (LucideIcons.arrowLeft, 'Swipe left', 'Delete', c.dangerText),
+              (LucideIcons.arrowUp, 'Swipe up', 'Add to favourites', c.gold),
+              (LucideIcons.arrowRight, 'Swipe right', 'Keep', c.lime),
+            ])
+              Expanded(
+                child: MergeSemantics(
+                  child: Column(
+                    children: [
+                      Icon(icon, size: 18, color: color),
+                      const SizedBox(height: 4),
+                      Text(swipe, maxLines: 1, style: style(12, 500, c.muted)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          result,
+                          maxLines: 1,
+                          style: style(13, 650, c.text),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

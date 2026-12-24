@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'icons.dart';
 
@@ -49,7 +50,12 @@ class InkSet {
   Color get dangerLine =>
       this == dark ? coral.withValues(alpha: .27) : const Color(0xfff5caca);
   // Filled destructive button. Light coral is too pale behind white text.
-  Color get danger => this == dark ? coral : const Color(0xffc93636);
+  Color get danger =>
+      this == dark ? const Color(0xffd23f3f) : const Color(0xffc93636);
+  Color get onDanger => Colors.white;
+  // A calm dark pill for work in progress, in both themes.
+  Color get night =>
+      this == dark ? const Color(0xff262626) : const Color(0xff171a16);
   // The raised part of a recessed control.
   Color get raised => this == dark ? const Color(0xff383838) : surface;
   // Flat recessed surfaces: tiles, search and quiet buttons.
@@ -728,6 +734,7 @@ class SlideSwitch extends StatelessWidget {
     this.size = 13.5,
     this.track,
     this.hint,
+    this.iconsOnly = false,
   });
   final List<String> labels;
   final int index;
@@ -738,6 +745,8 @@ class SlideSwitch extends StatelessWidget {
   final Color? track;
   // What tapping the chosen one again does, for screen readers.
   final String? hint;
+  // Draws no words. The labels still name each choice for screen readers.
+  final bool iconsOnly;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
@@ -805,17 +814,18 @@ class SlideSwitch extends StatelessWidget {
                                     ),
                                     child: icons![i],
                                   ),
-                                  const SizedBox(width: 5),
+                                  if (!iconsOnly) const SizedBox(width: 5),
                                 ],
-                                AnimatedDefaultTextStyle(
-                                  duration: time,
-                                  style: style(
-                                    size,
-                                    i == index ? 600 : 550,
-                                    i == index ? c.text : c.muted,
+                                if (!iconsOnly)
+                                  AnimatedDefaultTextStyle(
+                                    duration: time,
+                                    style: style(
+                                      size,
+                                      i == index ? 600 : 550,
+                                      i == index ? c.text : c.muted,
+                                    ),
+                                    child: Text(label),
                                   ),
-                                  child: Text(label),
-                                ),
                               ],
                             ),
                           ),
@@ -827,6 +837,270 @@ class SlideSwitch extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+// Two or three short choices, each as wide as its word, in a 30 high capsule.
+class Segments extends StatelessWidget {
+  const Segments(this.labels, this.index, this.select, {super.key});
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> select;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final tall = math.max(
+      30.0,
+      MediaQuery.textScalerOf(context).scale(12.5) * 1.28 + 12,
+    );
+    final target = math.max(44.0, tall);
+    return SizedBox(
+      height: target,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: (target - tall) / 2,
+            bottom: (target - tall) / 2,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: const StadiumBorder(),
+                color: c.well,
+              ),
+            ),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (i, label) in labels.indexed)
+                Semantics(
+                  button: true,
+                  selected: i == index,
+                  label: label,
+                  onTap: () => select(i),
+                  excludeSemantics: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => select(i),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: 44,
+                        minHeight: target,
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        child: AnimatedContainer(
+                          duration: context.time(Motion.filter),
+                          curve: Curves.easeOutCubic,
+                          height: tall - 4,
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: ShapeDecoration(
+                            shape: const StadiumBorder(),
+                            color: i == index
+                                ? c.raised
+                                : c.raised.withValues(alpha: 0),
+                            shadows: i == index ? c.shadow : null,
+                          ),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              style: style(
+                                12.5,
+                                i == index ? 600 : 550,
+                                i == index ? c.text : c.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// A plain accent word that acts, such as 'Select'.
+class QuietAction extends StatelessWidget {
+  const QuietAction(this.label, this.onTap, {super.key, this.size = 14});
+  final String label;
+  final VoidCallback? onTap;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: c.lime,
+        disabledForegroundColor: c.muted,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: Colors.transparent,
+        minimumSize: const Size(44, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        textStyle: style(size, 600),
+      ),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.4,
+        child: Text(label, maxLines: 1),
+      ),
+    );
+  }
+}
+
+// A back chevron with the title beside it, and at most one action.
+AppBar quietBar(
+  BuildContext context,
+  String title, {
+  String? action,
+  VoidCallback? onAction,
+  List<Widget> actions = const [],
+}) => AppBar(
+  toolbarHeight: 56,
+  leadingWidth: 52,
+  titleSpacing: 0,
+  centerTitle: false,
+  leading: backControl(context, quiet: true),
+  title: MediaQuery.withClampedTextScaling(
+    maxScaleFactor: 1.5,
+    child: Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style(22, 650, context.ink.text),
+    ),
+  ),
+  actions: [...actions, if (action != null) QuietAction(action, onAction)],
+);
+
+// A size that leads a page, on one line, with a quiet word after it.
+class BigFigure extends StatelessWidget {
+  const BigFigure(this.value, {super.key, this.word});
+  final String value;
+  final String? word;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text.rich(
+        TextSpan(
+          text: value,
+          children: [
+            if (word != null)
+              TextSpan(
+                text: ' $word',
+                style: style(14, 450, c.muted).copyWith(letterSpacing: 0),
+              ),
+          ],
+        ),
+        maxLines: 1,
+        softWrap: false,
+        style: style(34, 650, c.text).copyWith(height: 1.16).tabular,
+      ),
+    );
+  }
+}
+
+// Pills over the end of a page, with nothing drawn behind them. Give it to
+// Scaffold.bottomNavigationBar with extendBody, so snackbars stay above it.
+class FloatingDock extends StatelessWidget {
+  const FloatingDock({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    minimum: const EdgeInsets.only(bottom: 16),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: child,
+      ),
+    ),
+  );
+}
+
+enum PillTone { accent, danger, plain }
+
+class DockPill extends StatelessWidget {
+  const DockPill(
+    this.label,
+    this.onTap, {
+    super.key,
+    this.tone = PillTone.accent,
+    this.arrow = false,
+  });
+  final String label;
+  final VoidCallback? onTap;
+  final PillTone tone;
+  final bool arrow;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final (fill, ink) = switch (tone) {
+      PillTone.accent => (c.lime, c.contrast),
+      PillTone.danger => (c.danger, c.onDanger),
+      PillTone.plain => (c.surface, c.text),
+    };
+    return Press(
+      enabled: onTap != null,
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          shape: const StadiumBorder(),
+          shadows: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: .16),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: FilledButton(
+          onPressed: onTap,
+          style: FilledButton.styleFrom(
+            backgroundColor: fill,
+            foregroundColor: ink,
+            // Opaque, because photos pass underneath.
+            disabledBackgroundColor: Color.alphaBlend(
+              c.bg.withValues(alpha: .4),
+              fill,
+            ),
+            disabledForegroundColor: ink,
+            minimumSize: const Size(56, 52),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            side: tone == PillTone.plain ? BorderSide(color: c.line) : null,
+            textStyle: style(15, 650).tabular,
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (tone == PillTone.danger) ...[
+                  const SiftIcon(Glyph.trash, size: 18),
+                  const SizedBox(width: 8),
+                ],
+                Text(label, maxLines: 1),
+                if (arrow) ...[
+                  const SizedBox(width: 8),
+                  const Icon(LucideIcons.arrowRight, size: 18),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -882,34 +1156,6 @@ class GroupCard extends StatelessWidget {
           row,
         ],
       ],
-    ),
-  );
-}
-
-class Dock extends StatelessWidget {
-  const Dock({super.key, required this.child, this.flat = false});
-  final Widget child;
-  // A hairline on the page colour instead of a raised card.
-  final bool flat;
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: flat
-        ? BoxDecoration(
-            color: context.ink.bg,
-            border: Border(top: BorderSide(color: context.ink.line)),
-          )
-        : BoxDecoration(
-            color: context.ink.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: context.ink.line),
-            boxShadow: context.ink.shadow,
-          ),
-    child: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: child,
-      ),
     ),
   );
 }
@@ -1068,9 +1314,15 @@ class FilterPill extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onTap,
+    this.count,
+    this.strong = false,
   });
   final String label;
   final bool selected;
+  // Full-strength text while unselected, as pills with a count have.
+  final bool strong;
+  // How many it shows, more quietly after the label.
+  final int? count;
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
@@ -1098,10 +1350,42 @@ class FilterPill extends StatelessWidget {
             child: Center(
               widthFactor: 1,
               heightFactor: 1,
-              child: Text(
-                label,
-                style: style(14, 600, selected ? c.contrast : c.muted),
-              ),
+              child: count == null
+                  ? Text(
+                      label,
+                      style: style(
+                        14,
+                        600,
+                        selected
+                            ? c.contrast
+                            : strong
+                            ? c.text
+                            : c.muted,
+                      ),
+                    )
+                  : Text.rich(
+                      TextSpan(
+                        text: label,
+                        children: [
+                          TextSpan(
+                            text:
+                                '  ${NumberFormat.decimalPattern().format(count)}',
+                            style: style(
+                              13,
+                              500,
+                              selected
+                                  ? c.contrast.withValues(alpha: .85)
+                                  : c.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      style: style(
+                        14,
+                        600,
+                        selected ? c.contrast : c.text,
+                      ).tabular,
+                    ),
             ),
           ),
         ),
@@ -1114,13 +1398,11 @@ class Meter extends StatelessWidget {
   const Meter(
     this.value, {
     super.key,
-    this.ring = false,
     this.thickness = 8,
     this.live = false,
     this.track,
   });
   final double value;
-  final bool ring;
   final double thickness;
   // Follows a finger or another animation, without easing of its own.
   final bool live;
@@ -1130,18 +1412,11 @@ class Meter extends StatelessWidget {
     tween: Tween(end: value.clamp(0, 1)),
     duration: live ? Duration.zero : context.time(Motion.progress),
     curve: Curves.easeOutCubic,
-    builder: (context, v, _) => ring
-        ? CircularProgressIndicator(
-            value: v,
-            strokeWidth: 4,
-            strokeCap: StrokeCap.round,
-            backgroundColor: context.ink.line,
-          )
-        : LinearProgressIndicator(
-            value: v,
-            minHeight: thickness,
-            backgroundColor: track ?? context.ink.soft,
-          ),
+    builder: (context, v, _) => LinearProgressIndicator(
+      value: v,
+      minHeight: thickness,
+      backgroundColor: track ?? context.ink.soft,
+    ),
   );
 }
 

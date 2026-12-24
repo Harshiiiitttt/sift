@@ -407,7 +407,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
 
   // Icons alone, named for screen readers and on long press. The heart fills as
   // the card is pulled up, and stays filled on an item already favourited.
-  Widget action(Decision? d, [double pull = 0]) {
+  Widget action(Decision? d, {double pull = 0, double size = _large}) {
     final c = context.ink;
     final small = d == null || d == Decision.star;
     final heart = widget.favourited ? 1.0 : pull;
@@ -433,18 +433,20 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
           tooltip: d == null ? 'Undo' : label(d),
           onPressed: onTap,
           style: IconButton.styleFrom(
+            // Follows focus mode frame by frame, so it must not ease again.
+            animationDuration: Duration.zero,
             backgroundColor: fill,
             disabledBackgroundColor: fill,
             foregroundColor: ink,
             disabledForegroundColor: ink.withValues(alpha: .35),
-            fixedSize: Size.square(small ? _small : _large),
+            fixedSize: Size.square(small ? _small : size),
             padding: EdgeInsets.zero,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           icon: switch (d) {
             null => const SiftIcon(Glyph.undo, size: 21),
-            Decision.trash => const SiftIcon(Glyph.trash, size: 23),
-            Decision.keep => const SiftIcon(Glyph.keep, size: 24),
+            Decision.trash => SiftIcon(Glyph.trash, size: 23 * size / _large),
+            Decision.keep => SiftIcon(Glyph.keep, size: 24 * size / _large),
             Decision.star => SiftIcon(Glyph.heart, size: 21, fill: heart),
           },
         ),
@@ -453,6 +455,8 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
   }
 
   static const _small = 48.0, _large = 58.0, _gap = 16.0;
+  // Delete and Keep in focus mode, where they are the only two.
+  static const _focused = 70.0;
 
   @override
   Widget build(BuildContext context) {
@@ -484,7 +488,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         alignment: below ? Alignment.centerLeft : Alignment.center,
         children: [...previous, ?current],
       ),
-      child: cleared || below && widget.focus
+      child: cleared
           ? const SizedBox.shrink()
           : hint == null
           ? Text.rich(
@@ -536,7 +540,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
       height: line,
       child: Center(child: words),
     );
-    // Stays in focus mode, where it is the way back.
+    // Folds away in focus mode, whose way out is beside the buttons.
     final details = SizedBox(
       height: line,
       child: Padding(
@@ -546,18 +550,14 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
             Expanded(child: words),
             if (widget.toggleFocus != null)
               IconButton(
-                tooltip: widget.focus ? 'Exit focus mode' : 'Focus mode',
-                isSelected: widget.focus,
+                tooltip: 'Focus mode',
                 onPressed: widget.toggleFocus,
                 style: IconButton.styleFrom(
-                  foregroundColor: widget.focus ? c.lime : c.muted,
+                  foregroundColor: c.muted,
                   fixedSize: const Size.square(44),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                icon: SiftIcon(
-                  widget.focus ? Glyph.unfocus : Glyph.focus,
-                  size: 18,
-                ),
+                icon: const SiftIcon(Glyph.focus, size: 18),
               ),
           ],
         ),
@@ -574,13 +574,22 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
               curve: Curves.easeOutCubic,
               builder: (context, zoom, _) {
                 // The caption sits right under the card, so leave it room.
-                final room = box.maxHeight - (below ? line + 8 : 0);
+                final under = below ? (line + 8) * (1 - zoom) : 0.0;
+                final room = box.maxHeight - under;
                 // Leaves the fanned cards room to show at both sides.
                 width = math.min(
                   435 + 55 * zoom,
-                  math.min((box.maxWidth - 28 + 12 * zoom) * .94, room * .75),
+                  math.min(
+                    (box.maxWidth - 28 + 12 * zoom) * .94,
+                    room * (.75 + .05 * zoom),
+                  ),
                 );
-                final h = math.min(width * 1.65, room * .92);
+                // Focus mode gives the photo the caption's room too, so it
+                // grows taller as well as wider.
+                final h = math.min(
+                  width * (1.65 + .3 * zoom),
+                  room * (.92 + .06 * zoom),
+                );
                 final card = Semantics(
                   label:
                       'Swipe left to ${label(left).toLowerCase()}, right to ${label(right).toLowerCase()}, up to favourite.',
@@ -651,7 +660,20 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       card,
-                      if (below) ...[const SizedBox(height: 8), details],
+                      if (under > 0)
+                        ClipRect(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            heightFactor: 1 - zoom,
+                            child: Opacity(
+                              opacity: 1 - zoom,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: details,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 );
@@ -679,26 +701,53 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
     duration: context.time(Motion.filter),
     curve: Curves.easeOutCubic,
     // Focus mode closes the row up around Delete and Keep.
-    builder: (context, share, _) => SizedBox(
-      height: _large,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _extra(share, Alignment.centerLeft, action(null)),
-          action(left),
-          const SizedBox(width: _gap),
-          action(right),
-          _extra(
-            share,
-            Alignment.centerRight,
-            ValueListenableBuilder<double>(
-              valueListenable: favouritePull,
-              builder: (_, value, _) => action(Decision.star, value),
+    builder: (context, share, _) {
+      final size = _focused + (_large - _focused) * share;
+      return SizedBox(
+        height: size,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _extra(share, Alignment.centerLeft, action(null)),
+                action(left, size: size),
+                SizedBox(width: _gap + 8 * (1 - share)),
+                action(right, size: size),
+                _extra(
+                  share,
+                  Alignment.centerRight,
+                  ValueListenableBuilder<double>(
+                    valueListenable: favouritePull,
+                    builder: (_, value, _) =>
+                        action(Decision.star, pull: value),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
-    ),
+            if (widget.focus && widget.toggleFocus != null)
+              Positioned(
+                right: 8,
+                top: (size - 44) / 2,
+                child: Opacity(
+                  opacity: 1 - share,
+                  child: IconButton(
+                    tooltip: 'Exit focus mode',
+                    onPressed: widget.toggleFocus,
+                    style: IconButton.styleFrom(
+                      foregroundColor: context.ink.lime,
+                      fixedSize: const Size.square(44),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const SiftIcon(Glyph.unfocus, size: 18),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
   );
 
   Widget _extra(double share, Alignment side, Widget child) => SizedBox(

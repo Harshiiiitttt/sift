@@ -263,7 +263,7 @@ void main() {
       }))!;
       await tester.pumpWidget(bar(0));
       final home = await pixels();
-      for (final next in [1, 2, 3, 0]) {
+      for (final next in [1, 2, 0]) {
         await tester.pumpWidget(bar(next));
         await tester.pump();
         if (still) {
@@ -285,12 +285,7 @@ void main() {
       }
       // Back where it began, down to the pixel.
       expect(await pixels(), home);
-      for (final (i, name) in [
-        'Home',
-        'Clean',
-        'Library',
-        'Settings',
-      ].indexed) {
+      for (final (i, name) in ['Home', 'Clean', 'Library'].indexed) {
         await tester.tap(find.text(name));
         expect(taps.last, i);
       }

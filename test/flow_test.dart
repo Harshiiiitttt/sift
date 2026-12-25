@@ -85,24 +85,27 @@ void main() {
           matching: find.byKey(ValueKey(index)),
         );
         expect(cardCount(), 3);
-        expect(find.text('1 / 3'), findsOneWidget);
+        expect(find.bySemanticsLabel('Tutorial step 1 of 3'), findsOneWidget);
         await tester.drag(card(0), const Offset(180, 0));
         await tester.pumpAndSettle();
         expect(cardCount(), 2);
-        expect(find.text('Swipe left to mark for deletion'), findsOneWidget);
-        expect(find.text('2 / 3'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Swipe left to mark for deletion'),
+          findsOneWidget,
+        );
+        expect(find.bySemanticsLabel('Tutorial step 2 of 3'), findsOneWidget);
 
         await tester.tap(find.byTooltip('Undo'));
         await tester.pumpAndSettle();
         expect(cardCount(), 3);
-        expect(find.text('Swipe right to keep'), findsOneWidget);
+        expect(find.bySemanticsLabel('Swipe right to keep'), findsOneWidget);
         await tester.drag(card(0), const Offset(180, 0));
         await tester.pumpAndSettle();
         await tester.drag(card(1), const Offset(-180, 0));
         await tester.pumpAndSettle();
         expect(cardCount(), 1);
-        expect(find.text('3 / 3'), findsOneWidget);
-        expect(find.text('Swipe up to favourite'), findsOneWidget);
+        expect(find.bySemanticsLabel('Tutorial step 3 of 3'), findsOneWidget);
+        expect(find.bySemanticsLabel('Swipe up to favourite'), findsOneWidget);
 
         await tester.drag(card(2), const Offset(0, -180));
         if (still) {
@@ -140,7 +143,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Keep'));
       await tester.pumpAndSettle();
-      expect(find.text('2 / 3'), findsOneWidget);
+      expect(find.bySemanticsLabel('Tutorial step 2 of 3'), findsOneWidget);
       await tester.tap(find.text(action));
       await tester.pumpAndSettle();
       expect(find.text('Your gallery stays\non your phone.'), findsOneWidget);
@@ -150,7 +153,7 @@ void main() {
     });
   }
 
-  testWidgets('onboard with sample images and navigate all four tabs', (
+  testWidgets('onboard with sample images and navigate every page', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -211,7 +214,10 @@ void main() {
     await capture('welcome');
     await tester.tap(find.byTooltip('Keep'));
     await tester.pumpAndSettle();
-    expect(find.text('Swipe left to mark for deletion'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Swipe left to mark for deletion'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
@@ -222,6 +228,24 @@ void main() {
     expect(find.byType(SiftNav), findsOneWidget);
     await capture('home');
     for (final tab in ['Clean', 'Library', 'Settings', 'Home']) {
+      if (tab == 'Settings') {
+        // A page of its own, over the tabs and their bar.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SiftNav),
+            matching: find.text('Home'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SiftNav), findsNothing);
+        expect(tester.takeException(), isNull);
+        await capture(tab);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        continue;
+      }
       await tester.tap(
         find.descendant(of: find.byType(SiftNav), matching: find.text(tab)),
       );

@@ -17,6 +17,7 @@ import 'browse.dart';
 import 'library.dart';
 import 'settings.dart';
 import 'smart.dart';
+import 'tutorial.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,31 +70,37 @@ class _AppState extends ConsumerState<App> {
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute(
         builder: (_, s, shell) => _Shell(shell),
-        navigatorContainerBuilder: (context, shell, children) => TabPages(
-          index: shell.currentIndex,
-          motion: context.findAncestorStateOfType<_ShellState>()!.tabs,
-          select: shell.goBranch,
-          children: children,
-        ),
+        navigatorContainerBuilder: (context, shell, children) {
+          final owner = context.findAncestorStateOfType<_ShellState>()!;
+          return TabPages(
+            index: shell.currentIndex,
+            motion: owner.tabs,
+            select: owner.select,
+            children: children,
+          );
+        },
         branches: [
           for (final e in const {
             '/home': HomePage(),
             '/clean': CleanPage(),
             '/library': LibraryPage(),
-            '/settings': SettingsPage(),
           }.entries)
             StatefulShellBranch(
-              // A drag from Home shows it before it has been chosen.
-              preload: e.key == '/clean',
+              // A drag shows the page beside before it has been chosen.
+              preload: true,
               routes: [
                 GoRoute(
                   path: e.key,
-                  builder: (_, s) =>
-                      e.key == '/settings' ? e.value : Gate(child: e.value),
+                  builder: (_, s) => Gate(child: e.value),
                 ),
               ],
             ),
         ],
+      ),
+      GoRoute(
+        path: '/settings',
+        pageBuilder: (_, s) =>
+            SlidePage(key: s.pageKey, child: const SettingsPage()),
       ),
       GoRoute(
         path: '/months',
@@ -200,15 +207,7 @@ class _Shell extends ConsumerStatefulWidget {
 
 class _ShellState extends ConsumerState<_Shell>
     with SingleTickerProviderStateMixin {
-  late final tabs = TabMotion(
-    this,
-    index,
-    onChanged: () {
-      if (mounted && ref.read(siftProvider).flag('haptic', true)) {
-        HapticFeedback.selectionClick();
-      }
-    },
-  );
+  late final tabs = TabMotion(this, index);
   // Runs while a second Back would leave the app.
   Timer? leaving;
   int get index => widget.shell.currentIndex;
@@ -217,7 +216,8 @@ class _ShellState extends ConsumerState<_Shell>
   void didUpdateWidget(_Shell old) {
     super.didUpdateWidget(old);
     if (old.shell.currentIndex == index) return;
-    tabs.glide(index, still: context.still);
+    // Buttons on a page can open another tab without going through [select].
+    if (tabs.target != index) tabs.glide(index, still: context.still);
     leaving?.cancel();
     leaving = null;
   }
@@ -229,12 +229,17 @@ class _ShellState extends ConsumerState<_Shell>
     super.dispose();
   }
 
-  void select(int to) {
-    if (to == index) {
-      if (tabs.dragging) tabs.glide(index, still: context.still);
-      return;
+  // Every tap and finished swipe arrives here once. The tick and the movement
+  // answer at once, and neither waits for the page or for the other.
+  void select(int to, {double velocity = 0}) {
+    final changed = to != tabs.target;
+    if (changed && ref.read(siftProvider).flag('haptic', true)) {
+      HapticFeedback.selectionClick();
     }
-    widget.shell.goBranch(to);
+    if (changed || tabs.dragging) {
+      tabs.glide(to, still: context.still, velocity: velocity);
+    }
+    if (changed) widget.shell.goBranch(to);
   }
 
   // Back undoes steps within the current tab only. Other tabs are places of
@@ -306,22 +311,28 @@ class Welcome extends ConsumerStatefulWidget {
 }
 
 class _WelcomeState extends ConsumerState<Welcome> {
-  static const samples = ['coast', 'city', 'bridge'];
   int page = 0, trial = 0;
   bool asking = false;
   Timer? tutorialFinish;
   final decided = <Decision>[];
+  // How far the front photo has been dragged towards a decision.
+  final dragged = ValueNotifier<double>(0);
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && context.still) setState(() => page = 1);
+      if (!mounted) return;
+      for (final lesson in Lesson.values) {
+        precacheImage(lesson.image, context);
+      }
+      if (context.still) setState(() => page = 1);
     });
   }
 
   @override
   void dispose() {
     tutorialFinish?.cancel();
+    dragged.dispose();
     super.dispose();
   }
 
@@ -332,10 +343,10 @@ class _WelcomeState extends ConsumerState<Welcome> {
   }
 
   Future<void> advanceTutorial(Decision decision) async {
-    if (!mounted || page != 1 || trial >= samples.length) return;
+    if (!mounted || page != 1 || trial >= Lesson.values.length) return;
     decided.add(decision);
     setState(() => trial++);
-    if (trial < samples.length) return;
+    if (trial < Lesson.values.length) return;
 
     // Deck commits after the fling finishes. Remove it before fading to
     // privacy so the final photo cannot reappear during the transition.
@@ -347,7 +358,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
   }
 
   Future<Decision?> undoTutorial() async {
-    if (!mounted || page != 1 || trial == 0 || trial >= samples.length) {
+    if (!mounted || page != 1 || trial == 0 || trial >= Lesson.values.length) {
       return null;
     }
     setState(() => trial--);
@@ -361,6 +372,82 @@ class _WelcomeState extends ConsumerState<Welcome> {
     if (!s.flag('onboarded')) await s.set('onboarded', true);
     unawaited(s.refresh(ask: ask));
     if (mounted) context.go('/home');
+  }
+
+  // Three practice photos on the same deck and buttons as a real session. They
+  // are the app's own pictures, and nothing here reaches the gallery.
+  Widget tutorial(BuildContext context, Sift s) {
+    const lessons = Lesson.values;
+    final reverse = s.flag('reverse');
+    final lesson = lessons[trial.clamp(0, lessons.length - 1)];
+    return Column(
+      key: const ValueKey(1),
+      children: [
+        const SizedBox(height: 6),
+        TutorialHeader(trial, showPrivacy),
+        const SizedBox(height: 14),
+        TutorialCue(lesson, reverse: reverse),
+        const SizedBox(height: 6),
+        Expanded(
+          child: trial == lessons.length
+              ? Center(
+                  child: Icon(
+                    LucideIcons.circleCheck,
+                    color: context.ink.lime,
+                    size: 56,
+                    semanticLabel: 'Tutorial complete',
+                  ),
+                )
+              : Deck(
+                  cards: [
+                    for (int i = trial; i < lessons.length; i++)
+                      Stack(
+                        key: ValueKey(i),
+                        fit: StackFit.expand,
+                        children: [
+                          Image(
+                            image: lessons[i].image,
+                            fit: BoxFit.cover,
+                            excludeFromSemantics: true,
+                          ),
+                          if (i == trial)
+                            GestureGuide(lessons[i].way(reverse), dragged),
+                        ],
+                      ),
+                  ],
+                  // The words above say it instead.
+                  caption: '',
+                  spread: 1,
+                  suggested: lesson.decision,
+                  progress: dragged,
+                  reverse: reverse,
+                  ratio: s.swipeRatio,
+                  undo: trial > 0 ? undoTutorial : null,
+                  commit: advanceTutorial,
+                  last: trial == lessons.length - 1,
+                  haptics: s.flag('haptic', true),
+                ),
+        ),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: MainButton(
+            'Continue',
+            showPrivacy,
+            icon: LucideIcons.arrowRight,
+          ),
+        ),
+        const SizedBox(height: 10),
+        MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.4,
+          child: Text(
+            'Practice photos only',
+            style: style(13, 480, context.ink.muted),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
   }
 
   @override
@@ -397,87 +484,7 @@ class _WelcomeState extends ConsumerState<Welcome> {
                           duration: 570.ms,
                         ),
             ),
-            1 => Column(
-              key: const ValueKey(1),
-              children: [
-                gap,
-                Padding(
-                  padding: gutter,
-                  child: Row(
-                    children: [
-                      const Mark(),
-                      space,
-                      Text('Sift', style: style(24, 720)),
-                      const Spacer(),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: context.ink.soft,
-                          foregroundColor: context.ink.text,
-                          minimumSize: const Size(72, 44),
-                        ),
-                        onPressed: showPrivacy,
-                        child: const Text('Skip'),
-                      ),
-                    ],
-                  ),
-                ),
-                if (MediaQuery.sizeOf(context).height > 700) ...[
-                  gap,
-                  Text('Swipe. Sort. Sift.', style: style(30, 740)),
-                  const SizedBox(height: 6),
-                ],
-                Text(
-                  '${(trial + 1).clamp(1, samples.length)} / ${samples.length}',
-                  style: style(13, 550, context.ink.muted),
-                  semanticsLabel:
-                      'Tutorial step ${(trial + 1).clamp(1, samples.length)} of ${samples.length}',
-                ),
-                const SizedBox(height: 12),
-                const _SwipeCues(),
-                Expanded(
-                  child: trial == samples.length
-                      ? Center(
-                          child: Icon(
-                            LucideIcons.circleCheck,
-                            color: context.ink.lime,
-                            size: 56,
-                            semanticLabel: 'Tutorial complete',
-                          ),
-                        )
-                      : Deck(
-                          cards: [
-                            for (int i = trial; i < samples.length; i++)
-                              Image.asset(
-                                'assets/${samples[i]}.jpg',
-                                fit: BoxFit.cover,
-                                key: ValueKey(i),
-                              ),
-                          ],
-                          caption: switch (trial) {
-                            0 => 'Swipe right to keep',
-                            1 => 'Swipe left to mark for deletion',
-                            2 => 'Swipe up to favourite',
-                            _ => '',
-                          },
-                          undo: trial > 0 && trial < samples.length
-                              ? undoTutorial
-                              : null,
-                          commit: advanceTutorial,
-                          last: trial == samples.length - 1,
-                          haptics: s.flag('haptic', true),
-                        ),
-                ),
-                Padding(
-                  padding: gutter,
-                  child: MainButton(
-                    'Continue',
-                    showPrivacy,
-                    icon: LucideIcons.arrowRight,
-                  ),
-                ),
-                gap,
-              ],
-            ),
+            1 => tutorial(context, s),
             _ => Center(
               key: const ValueKey(2),
               child: SingleChildScrollView(
@@ -550,50 +557,6 @@ class _WelcomeState extends ConsumerState<Welcome> {
               ),
             ),
           },
-        ),
-      ),
-    );
-  }
-}
-
-// What each swipe does, laid out in the direction it goes. Shown only here.
-class _SwipeCues extends StatelessWidget {
-  const _SwipeCues();
-  @override
-  Widget build(BuildContext context) {
-    final c = context.ink;
-    return Padding(
-      padding: gutter,
-      child: MediaQuery.withClampedTextScaling(
-        maxScaleFactor: 1.3,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final (icon, swipe, result, color) in [
-              (LucideIcons.arrowLeft, 'Swipe left', 'Delete', c.dangerText),
-              (LucideIcons.arrowUp, 'Swipe up', 'Add to favourites', c.gold),
-              (LucideIcons.arrowRight, 'Swipe right', 'Keep', c.lime),
-            ])
-              Expanded(
-                child: MergeSemantics(
-                  child: Column(
-                    children: [
-                      Icon(icon, size: 18, color: color),
-                      const SizedBox(height: 4),
-                      Text(swipe, maxLines: 1, style: style(12, 500, c.muted)),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          result,
-                          maxLines: 1,
-                          style: style(13, 650, c.text),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
         ),
       ),
     );

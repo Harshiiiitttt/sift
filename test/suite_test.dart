@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:sift/browse.dart';
+import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
 import 'package:sift/discovery.dart';
 import 'package:sift/effects.dart';
@@ -580,25 +581,60 @@ void main() {
         expect(find.text('Swipe right'), findsNothing);
         await tester.pump(const Duration(milliseconds: 1300));
         await tester.pumpAndSettle();
-        for (final cue in [
-          'Swipe left',
-          'Delete',
-          'Swipe up',
-          'Add to favourites',
-          'Swipe right',
-          'Keep',
-        ]) {
-          expect(find.text(cue).hitTestable(), findsOneWidget, reason: cue);
+        final screen = Offset.zero & size;
+        for (final (i, (swipe, result, tip, drag)) in const [
+          ('Swipe right', 'to keep', 'Keep', Offset(1, 0)),
+          (
+            'Swipe left',
+            'to mark for deletion',
+            'Mark for deletion',
+            Offset(-1, 0),
+          ),
+          ('Swipe up', 'to favourite', 'Favourite', Offset(0, -1)),
+        ].indexed) {
+          for (final cue in [swipe, result, 'Skip', 'Continue']) {
+            expect(find.text(cue), findsOneWidget, reason: cue);
+            final box = tester.getRect(find.text(cue));
+            expect(screen.contains(box.topLeft), isTrue, reason: cue);
+            expect(screen.contains(box.bottomRight), isTrue, reason: cue);
+          }
+          expect(
+            find.bySemanticsLabel('Tutorial step ${i + 1} of 3'),
+            findsOneWidget,
+          );
+          // The buttons are the session's own, all within reach.
+          for (final name in const [
+            'Undo',
+            'Mark for deletion',
+            'Keep',
+            'Favourite',
+          ]) {
+            expect(find.byTooltip(name).hitTestable(), findsOneWidget);
+          }
+          expect(
+            tester.widget<Deck>(find.byType(Deck)).suggested,
+            switch (tip) {
+              'Keep' => Decision.keep,
+              'Favourite' => Decision.star,
+              _ => Decision.trash,
+            },
+          );
+          expect(tester.takeException(), isNull);
+          await capture(
+            tester,
+            'tutorial-$theme-${size.width.round()}-$text-${i + 1}',
+          );
+          if (i == 2) break;
+          await tester.drag(
+            find.byType(Deck),
+            drag * (size.width * .5),
+            warnIfMissed: false,
+          );
+          await tester.pumpAndSettle();
         }
-        expect(
-          tester.getCenter(find.text('Delete')).dx,
-          lessThan(tester.getCenter(find.text('Keep')).dx),
-        );
-        expect(tester.takeException(), isNull);
-        await capture(tester, 'tutorial-$theme-${size.width.round()}-$text');
         await tester.tap(find.text('Skip'));
         await tester.pumpAndSettle();
-        expect(find.text('Swipe right'), findsNothing);
+        expect(find.byType(Deck), findsNothing);
         await close(tester);
       }
     });
@@ -738,7 +774,7 @@ void main() {
     });
   }
 
-  testWidgets('the hand fades finished layers and keeps its cards', (
+  testWidgets('a deal moves finished layers and keeps every card', (
     tester,
   ) async {
     final now = DateTime.now();
@@ -760,41 +796,49 @@ void main() {
       of: hand.first,
       matching: find.byType(MediaTile),
     );
-    expect(cards, findsNWidgets(3));
+    // Every tab's hand is ready from the start, front card first.
+    expect(cards, findsNWidgets(9));
     expect(
       [for (final e in cards.evaluate()) (e.widget as MediaTile).size],
-      [320, 320, 512],
+      [512, 320, 320, 512, 320, 320, 512, 320, 320],
     );
-    final front = tester.element(cards.last);
+    final all = cards.evaluate().toList();
     final key = ValueKey('now-${s.media.first.scanKey}');
     expect(find.byKey(key), findsOneWidget);
     await tester.tap(labelled('On this day'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    // Both hands are up. The one leaving is the very widget that was there.
-    expect(cards, findsNWidgets(6));
-    expect(front.mounted, true);
+    // Every card is the very widget that was there.
+    expect(cards.evaluate().toList(), all);
     for (final e in cards.evaluate()) {
       final card = find.byElementPredicate((x) => x == e);
       expect(
-        find.ancestor(of: card, matching: find.byType(FadeTransition)),
-        findsWidgets,
-      );
-      expect(
         find.descendant(
           of: hand.first,
-          matching: find.ancestor(of: card, matching: find.byType(Opacity)),
+          matching: find.ancestor(
+            of: card,
+            matching: find.byType(RepaintBoundary),
+          ),
         ),
-        findsNothing,
+        findsWidgets,
       );
+      for (final type in [Opacity, FadeTransition]) {
+        expect(
+          find.descendant(
+            of: hand.first,
+            matching: find.ancestor(of: card, matching: find.byType(type)),
+          ),
+          findsNothing,
+        );
+      }
     }
     // Changing back part way keeps them too.
     await tester.tap(labelled('Recent'));
     await tester.pump(const Duration(milliseconds: 60));
-    expect(front.mounted, true);
+    expect(cards.evaluate().toList(), all);
     // A scan reporting results reaches nothing on this page.
     await tester.pumpAndSettle();
-    expect(cards, findsNWidgets(3));
+    expect(cards.evaluate().toList(), all);
     s.discovery.notifyListeners();
     expect(tester.binding.hasScheduledFrame, false);
     expect(tester.takeException(), isNull);

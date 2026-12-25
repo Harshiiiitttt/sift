@@ -1,4 +1,6 @@
 import 'dart:math' as math;
+import 'package:flutter/cupertino.dart'
+    show CupertinoPageTransition, CupertinoRouteTransitionMixin;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
@@ -184,6 +186,7 @@ abstract final class Motion {
   static const badge = Duration(milliseconds: 210);
   static const filter = Duration(milliseconds: 200);
   static const photoExpand = Duration(milliseconds: 310);
+  static const tab = Duration(milliseconds: 350);
   static const sheet = Duration(milliseconds: 280);
   static const undo = Duration(milliseconds: 360);
   static const progress = Duration(milliseconds: 420);
@@ -209,6 +212,51 @@ extension Design on BuildContext {
           curve: Curves.easeOutCubic,
         );
   bool get still => MediaQuery.disableAnimationsOf(this);
+}
+
+// A page beside the tabs. It slides in from the right as they do, pushing the
+// page before it aside, and follows a finger back from the left edge.
+class SlidePage<T> extends Page<T> {
+  const SlidePage({super.key, required this.child});
+  final Widget child;
+  @override
+  Route<T> createRoute(BuildContext context) =>
+      _SlideRoute(this, context.time(Motion.tab));
+}
+
+class _SlideRoute<T> extends PageRoute<T>
+    with CupertinoRouteTransitionMixin<T> {
+  _SlideRoute(SlidePage<T> page, this.transitionDuration)
+    : super(settings: page);
+  @override
+  final Duration transitionDuration;
+  @override
+  Widget buildContent(BuildContext context) => (settings as SlidePage<T>).child;
+  @override
+  String? get title => null;
+  @override
+  bool get maintainState => true;
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      CupertinoPageTransition.delegatedTransition;
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    // Reduce Motion is among the settings, so it can change before leaving.
+    controller
+      ?..duration = context.time(Motion.tab)
+      ..reverseDuration = context.time(Motion.tab);
+    return super.buildTransitions(
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
 }
 
 TextStyle style(double size, [double weight = 500, Color? color]) => TextStyle(
@@ -830,14 +878,22 @@ class SlideSwitch extends StatelessWidget {
                                   if (!iconsOnly) const SizedBox(width: 5),
                                 ],
                                 if (!iconsOnly)
-                                  AnimatedDefaultTextStyle(
-                                    duration: time,
-                                    style: style(
-                                      size,
-                                      i == index ? 600 : 550,
-                                      i == index ? c.text : c.muted,
+                                  // Only the colour eases. A weight on the
+                                  // way to another would have every frame
+                                  // draw its letters anew.
+                                  TweenAnimationBuilder<Color?>(
+                                    tween: ColorTween(
+                                      end: i == index ? c.text : c.muted,
                                     ),
-                                    child: Text(label),
+                                    duration: time,
+                                    builder: (_, color, _) => Text(
+                                      label,
+                                      style: style(
+                                        size,
+                                        i == index ? 600 : 550,
+                                        color,
+                                      ),
+                                    ),
                                   ),
                               ],
                             ),

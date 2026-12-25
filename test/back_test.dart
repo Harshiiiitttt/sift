@@ -138,7 +138,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sift memories'), findsOneWidget);
     await to(tester, 'Clean');
-    await to(tester, 'Settings');
+    await tester.tap(find.byTooltip('Settings'));
+    await work(tester);
+    expect(find.text('Protected albums'), findsOneWidget);
+    // Back closes Settings and leaves its tab alone.
+    await back(tester);
+    expect(find.text('Protected albums'), findsNothing);
+    expect(find.text(warning), findsNothing);
+    expect(tab(tester), 1);
     await to(tester, 'Library');
 
     await tester.ensureVisible(find.text('Albums'));
@@ -198,7 +205,7 @@ void main() {
     expect(find.text(warning), findsOneWidget);
     expect(
       tester.getBottomLeft(find.text(warning)).dy,
-      lessThan(tester.getTopLeft(find.text('Settings')).dy),
+      lessThan(tester.getTopLeft(find.text('Library')).dy),
     );
     expect(exited(), false);
     await tester.binding.handlePopRoute();

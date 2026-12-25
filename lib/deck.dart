@@ -43,6 +43,8 @@ class Deck extends StatefulWidget {
     this.toggleFocus,
     this.last = false,
     this.progress,
+    this.spread = 0,
+    this.suggested,
   });
   final List<Widget> cards;
   final Future<void> Function(Decision decision) commit;
@@ -64,6 +66,10 @@ class Deck extends StatefulWidget {
   final bool favourited;
   // Receives the distance to a commit, from 0 to 1, as the card moves.
   final ValueNotifier<double>? progress;
+  // Fans the cards behind further out, from 0 to 1.
+  final double spread;
+  // Rings the button that does the same as the swipe being taught.
+  final Decision? suggested;
   @override
   State<Deck> createState() => _DeckState();
 }
@@ -425,7 +431,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         : () {
             if (!dragging) complete(d);
           };
-    return Transform.scale(
+    final button = Transform.scale(
       scale: context.still ? 1 : 1 + .14 * pull,
       child: Press(
         enabled: onTap != null,
@@ -450,6 +456,21 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
             Decision.star => SiftIcon(Glyph.heart, size: 21, fill: heart),
           },
         ),
+      ),
+    );
+    if (d == null || widget.suggested == null) return button;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: d == widget.suggested ? 1 : 0),
+      duration: context.time(Motion.sheet),
+      curve: Curves.easeOutCubic,
+      child: button,
+      builder: (_, v, child) => CustomPaint(
+        painter: _Suggestion(
+          v,
+          d == Decision.trash ? c.dangerText : tint(d),
+          small ? _small : size,
+        ),
+        child: child,
       ),
     );
   }
@@ -565,7 +586,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
     );
     return Column(
       children: [
-        if (widget.open == null) caption,
+        if (widget.open == null && widget.caption.isNotEmpty) caption,
         Expanded(
           child: LayoutBuilder(
             builder: (context, box) => TweenAnimationBuilder<double>(
@@ -794,7 +815,11 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         ? 1 + .045 * releaseLift * (1 - fill) + .04 * fill - .18 * flight
         : dropping > 0
         ? 1 - .12 * dropping
-        : 1 - depth * .017 + spring * .16 + lift * .045 * motionScale;
+        : 1 -
+              depth * .017 -
+              depth.clamp(0.0, 1.0) * .05 * widget.spread +
+              spring * .16 +
+              lift * .045 * motionScale;
     final axis = rebounding ? reboundStart : drag;
     final horizontal = axis.dx.abs() >= axis.dy.abs();
     final reversed = axis.dx * drag.dx + axis.dy * drag.dy < 0;
@@ -809,9 +834,10 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         : hint == Decision.star || rebounding
         ? anticipation
         : lift;
+    final tilt = 3.2 + 1.8 * widget.spread;
     final matrix = Matrix4.identity()
       ..setEntry(3, 2, .00135 * motionScale)
-      ..rotateZ(_fan(depth) * 3.2 * math.pi / 180 + ratio * .14 * motionScale)
+      ..rotateZ(_fan(depth) * tilt * math.pi / 180 + ratio * .14 * motionScale)
       ..rotateY(-ratio * .36 * motionScale)
       ..scaleByDouble(
         scale * (1 + (horizontal ? stretch : -stretch * .6)),
@@ -821,7 +847,10 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
       );
     return Transform.translate(
       key: ValueKey(widget.cards[i].key ?? i),
-      offset: drag.translate(_fan(depth) * 10, -60 * spring),
+      offset: drag.translate(
+        _fan(depth) * (10 + 12 * widget.spread),
+        -60 * spring,
+      ),
       child: Opacity(
         opacity: saving ? 1 - flight : 1 - dropping,
         child: Transform(
@@ -931,6 +960,29 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
           );
         },
       );
+}
+
+// A thin ring just outside a button, which itself stays as it always is.
+class _Suggestion extends CustomPainter {
+  const _Suggestion(this.shown, this.color, this.size);
+  final double shown, size;
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size box) {
+    if (shown == 0) return;
+    canvas.drawCircle(
+      box.center(Offset.zero),
+      size / 2 + 1.5 + 2.5 * shown,
+      Paint()
+        ..color = color.withValues(alpha: .6 * shown)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Suggestion old) =>
+      old.shown != shown || old.color != color || old.size != size;
 }
 
 class _GoldWash extends CustomPainter {

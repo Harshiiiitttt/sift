@@ -286,36 +286,21 @@ class SettingsPage extends ConsumerWidget {
     final c = context.ink;
     final themes = _themes.keys.toList();
     final locked = s.protectedAlbums.length;
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        key: const PageStorageKey('settings'),
-        padding: EdgeInsets.only(bottom: context.navClearance),
+    return Scaffold(
+      appBar: quietBar(
+        context,
+        'Settings',
+        actions: [
+          _OnDevice(() => _privacy(context)),
+          const SizedBox(width: 12),
+        ],
+      ),
+      body: ListView(
+        padding: EdgeInsets.only(
+          top: 8,
+          bottom: 24 + MediaQuery.viewPaddingOf(context).bottom,
+        ),
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(22, 10, 22, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      'Settings',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: style(
-                        28,
-                        650,
-                        c.text,
-                      ).copyWith(letterSpacing: -.036 * 28),
-                    ),
-                  ),
-                ),
-                space,
-                _OnDevice(() => _privacy(context)),
-              ],
-            ),
-          ),
           _Impact(s),
           const _SectionLabel('Look & feel'),
           _SettingsGroup([

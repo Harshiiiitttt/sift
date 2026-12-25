@@ -94,7 +94,8 @@ void main() {
     WidgetTester tester,
     Widget home, {
     int count = 40,
-    int tab = 2,
+    // The tab whose bar is shown, or none for a page above them.
+    int? tab = 2,
     InkSet ink = InkSet.light,
     Size size = const Size(390, 844),
     double text = 1,
@@ -119,7 +120,9 @@ void main() {
           builder: (_, _) => Scaffold(
             extendBody: true,
             body: home,
-            bottomNavigationBar: SiftNav(index: tab, select: (_) {}),
+            bottomNavigationBar: tab == null
+                ? null
+                : SiftNav(index: tab, select: (_) {}),
           ),
         ),
         GoRoute(
@@ -288,7 +291,7 @@ void main() {
     });
 
     testWidgets('settings change what they name ($name)', (tester) async {
-      final s = await open(tester, const SettingsPage(), tab: 3, ink: ink);
+      final s = await open(tester, const SettingsPage(), tab: null, ink: ink);
       s.recovered = 1420000000;
       await tester.runAsync(() => s.set('theme', name));
       await work(tester);
@@ -414,13 +417,14 @@ void main() {
     testWidgets('library and settings fit at $width, text x$text', (
       tester,
     ) async {
-      for (final (page, name) in const [
-        (LibraryPage(), 'library'),
-        (SettingsPage(), 'settings'),
+      for (final (page, name, tab) in const [
+        (LibraryPage(), 'library', 2),
+        (SettingsPage(), 'settings', null),
       ]) {
         final s = await open(
           tester,
           page,
+          tab: tab,
           size: Size(width, 640),
           text: text,
           still: true,

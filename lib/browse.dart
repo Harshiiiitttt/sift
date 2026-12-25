@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,7 +12,7 @@ import 'design.dart';
 import 'gallery.dart';
 import 'media.dart';
 import 'history.dart';
-import 'navigation.dart' show backSteps;
+import 'navigation.dart' show SettingsButton, backSteps;
 import 'session.dart';
 import 'smart.dart';
 import 'discovery.dart' show largeFeed;
@@ -71,6 +73,7 @@ class HomePage extends ConsumerWidget {
                       onPressed: () => context.push('/stats'),
                       icon: const Icon(LucideIcons.chartColumn),
                     ),
+                    SettingsButton(haptics: s.flag('haptic', true)),
                   ],
                 ),
               ),
@@ -244,12 +247,10 @@ class _LivingStage extends StatefulWidget {
 class _LivingStageState extends State<_LivingStage>
     with SingleTickerProviderStateMixin {
   _Act act = _Act.now;
-  // The hand being put away while the next one is dealt.
-  List<Media> leaving = const [];
-  _Act leavingAct = _Act.now;
-  List<Media> shown = const [];
-  bool first = true;
   late final AnimationController deal;
+  late final hands = _Dealer(deal, act);
+  // The tab shown, for the photo on top to lead the way into its session.
+  late final leading = ValueNotifier(act);
   Sift get s => widget.s;
 
   @override
@@ -257,7 +258,7 @@ class _LivingStageState extends State<_LivingStage>
     super.initState();
     deal = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 420),
+      duration: const Duration(milliseconds: 340),
     );
     backSteps[0] = back;
   }
@@ -267,16 +268,7 @@ class _LivingStageState extends State<_LivingStage>
     super.didChangeDependencies();
     if (context.still) deal.value = 1;
     prepare();
-    // Other tabs may have pushed these photos out of memory meanwhile.
-    final seen = TickerMode.of(context);
-    if (seen && !visible) {
-      warmed = '';
-      warm();
-    }
-    visible = seen;
   }
-
-  bool visible = true;
 
   @override
   void didUpdateWidget(_LivingStage old) {
@@ -287,38 +279,99 @@ class _LivingStageState extends State<_LivingStage>
   // Everything the stage can show, worked out once for each change to the
   // gallery. Choosing a tab only reads it.
   List<_Slot> all = const [];
+  Round? random;
   Object? prepared;
   void prepare() {
     final now = (s, s.version, dayKey(DateTime.now()));
     if (prepared == now) return;
     prepared = now;
     all = offers();
-    warm();
+    // Offered here for as long as something else leads the page.
+    random = s.unfinished.where((r) => r.label == 'Random').firstOrNull;
+    if (random == s.current) random = null;
+    hold();
+    lay();
   }
 
-  // Decodes every tab's photos before it is chosen, so a hand is never dealt
-  // while its pictures are still loading.
-  String warmed = '';
-  void warm() {
-    final cards = {
+  // Every tab's photos, decoded and kept that way for as long as they are on
+  // offer. A hand is only ever dealt with its pictures ready.
+  final prints = <Thumbnail, _Print>{};
+  void hold() {
+    final wanted = {
       for (final slot in all)
-        for (final (i, m) in slot.cards.indexed)
-          '${m.scanKey}/${_Hand.side(i)}': Thumbnail(m, _Hand.side(i)),
+        for (final (i, m) in slot.cards.indexed) Thumbnail(m, _Hand.side(i)),
+      for (final cards in shown.values)
+        for (final (i, m) in cards.indexed) Thumbnail(m, _Hand.side(i)),
     };
-    final id = cards.keys.join(' ');
-    if (warmed == id) return;
-    warmed = id;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || warmed != id) return;
-      for (final image in cards.values) {
-        precacheImage(image, context, onError: (_, _) {});
-      }
+    prints.removeWhere((image, print) {
+      if (wanted.contains(image)) return false;
+      print.release();
+      return true;
     });
+    final config = createLocalImageConfiguration(context);
+    for (final image in wanted) {
+      prints[image] ??= _Print(image.resolve(config), arrived);
+    }
   }
+
+  bool ready(List<Media> cards) => cards.indexed.every(
+    (e) => prints[Thumbnail(e.$2, _Hand.side(e.$1))]?.done ?? false,
+  );
+
+  void arrived() {
+    if (!mounted) return;
+    if (lay()) setState(() {});
+    if (awaiting case final next? when ready(shown[next] ?? const [])) {
+      start(next);
+    }
+  }
+
+  // The photos on the table for each tab. New ones take over once decoded, so
+  // the last are not replaced by an empty card.
+  final shown = <_Act, List<Media>>{};
+  bool lay() {
+    bool changed = false;
+    shown.removeWhere((act, _) {
+      final gone = all.every((e) => e.act != act);
+      changed |= gone;
+      return gone;
+    });
+    for (final slot in all) {
+      final old = shown[slot.act];
+      if (old != null &&
+          listEquals(
+            [for (final m in old) m.scanKey],
+            [for (final m in slot.cards) m.scanKey],
+          )) {
+        continue;
+      }
+      if (old == null ||
+          old.isEmpty ||
+          ready(slot.cards) ||
+          !old.every((m) => s.byKey.containsKey(m.key))) {
+        shown[slot.act] = slot.cards;
+        changed = true;
+      }
+    }
+    if (changed) table = null;
+    return changed;
+  }
+
+  // Built again only for other photos or another size, so that neither choosing
+  // a tab nor an update elsewhere goes through every card.
+  _Hand? table;
+  _Hand cards(Size size) => table?.size == size
+      ? table!
+      : table = _Hand(hands, Map.of(shown), leading, size: size);
 
   @override
   void dispose() {
     backSteps.remove(0);
+    patience?.cancel();
+    for (final print in prints.values) {
+      print.release();
+    }
+    leading.dispose();
     deal.dispose();
     super.dispose();
   }
@@ -329,15 +382,29 @@ class _LivingStageState extends State<_LivingStage>
     return true;
   }
 
+  // A hand chosen before its pictures were ready. The last one stays meanwhile.
+  _Act? awaiting;
+  Timer? patience;
+
   void choose(_Act next) {
     if (next == act) return;
     if (s.flag('haptic', true)) HapticFeedback.selectionClick();
-    setState(() {
-      leaving = shown;
-      leavingAct = act;
-      first = false;
-      act = next;
-    });
+    setState(() => act = next);
+    if (ready(shown[next] ?? const [])) {
+      start(next);
+    } else {
+      awaiting = next;
+      patience?.cancel();
+      patience = Timer(const Duration(milliseconds: 600), () => start(next));
+    }
+  }
+
+  void start(_Act next) {
+    patience?.cancel();
+    awaiting = null;
+    if (!mounted) return;
+    leading.value = next;
+    hands.turn(next);
     if (context.still) {
       deal.value = 1;
     } else {
@@ -536,13 +603,18 @@ class _LivingStageState extends State<_LivingStage>
     final empty = s.media.isEmpty;
     final now = all.where((e) => e.act == act).firstOrNull ?? all.first;
     // A tab can go away while it is chosen, when the gallery changes.
-    act = now.act;
-    shown = now.cards;
-    if (shown.isNotEmpty && deal.isDismissed) deal.forward();
+    if (act != now.act) {
+      act = now.act;
+      hands.turn(act);
+      deal.value = 1;
+      scheduleMicrotask(() {
+        if (mounted) leading.value = act;
+      });
+    }
+    if (now.cards.isNotEmpty && deal.isDismissed) deal.forward();
     final start = now.open;
-    final open = start == null ? null : () => start(shown.firstOrNull);
-    // Offered here for as long as something else leads the page.
-    final random = s.unfinished.where((r) => r.label == 'Random').firstOrNull;
+    final open = start == null ? null : () => start(now.cards.firstOrNull);
+    final random = this.random;
     void shuffle() => begin(context, s, 'Random', s.media.toList()..shuffle());
     final width = MediaQuery.sizeOf(context).width - 44;
     // Gives way on short screens, so the button below stays in reach.
@@ -582,14 +654,8 @@ class _LivingStageState extends State<_LivingStage>
                   child: Center(
                     // Moving cards must not redraw the text around them.
                     child: RepaintBoundary(
-                      child: _Hand(
-                        deal,
-                        shown,
-                        leaving,
-                        name: now.act.name,
-                        leavingName: leavingAct.name,
-                        first: first,
-                        size: Size(math.min(width * .82, height * .96), height),
+                      child: cards(
+                        Size(math.min(width * .82, height * .96), height),
                       ),
                     ),
                   ),
@@ -605,6 +671,10 @@ class _LivingStageState extends State<_LivingStage>
               Expanded(
                 child: AnimatedSwitcher(
                   duration: context.time(const Duration(milliseconds: 220)),
+                  // Without a key of its own, so that a title can come back
+                  // while it is still fading out.
+                  transitionBuilder: (child, animation) =>
+                      FadeTransition(opacity: animation, child: child),
                   layoutBuilder: (current, previous) => Stack(
                     alignment: Alignment.centerLeft,
                     children: [...previous, ?current],
@@ -662,7 +732,7 @@ class _LivingStageState extends State<_LivingStage>
             ],
           ),
         ),
-        if (random != null && random != s.current)
+        if (random != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             child: Well(
@@ -884,176 +954,235 @@ class MonthThumb extends StatelessWidget {
   }
 }
 
-// Three photos held like a hand of cards. A new hand springs up from below as
-// the old front card slips away, and the outer two open and settle.
-class _Hand extends StatelessWidget {
-  const _Hand(
-    this.deal,
-    this.cards,
-    this.leaving, {
-    required this.name,
-    required this.leavingName,
-    required this.first,
-    required this.size,
-  });
-  final Animation<double> deal;
-  final List<Media> cards, leaving;
-  // Which tab each hand belongs to. Its cards are known by it, so a photo on
-  // its way out is the same widget that came in, still holding its picture.
-  final String name, leavingName;
-  // The first hand fans out from behind the front card.
-  final bool first;
-  final Size size;
-  // Pixels a photo is decoded at, here and when warming the next hand. The two
-  // tucked behind show little of themselves.
-  static int side(int place) => place == 0 ? 512 : 320;
+// Keeps one decoded photo in memory, and says when it is there.
+class _Print {
+  _Print(this.stream, VoidCallback arrived) {
+    listener = ImageStreamListener(
+      (info, already) {
+        info.dispose();
+        if (done) return;
+        done = true;
+        if (!already) arrived();
+      },
+      // A photo that cannot be read must not hold up the hand it is in.
+      onError: (_, _) {
+        done = true;
+        scheduleMicrotask(arrived);
+      },
+    );
+    stream.addListener(listener);
+  }
+  final ImageStream stream;
+  late final ImageStreamListener listener;
+  bool done = false;
+  void release() => stream.removeListener(listener);
+}
 
-  // Painted once. The deal only moves and fades the finished layer.
-  Widget card(
-    BuildContext context,
-    Media? m,
-    int place,
-    Animation<double> opacity, {
-    bool leads = false,
-  }) {
-    final c = context.ink;
-    return FadeTransition(
-      opacity: opacity,
-      child: RepaintBoundary(
-        child: Container(
-          width: size.width,
-          height: size.height,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            color: c.well,
-            boxShadow: c == InkSet.dark
-                ? null
-                : [
-                    BoxShadow(
-                      color: c.scrim.withValues(alpha: .1),
-                      offset: const Offset(0, 6),
-                      blurRadius: 18,
-                    ),
-                  ],
-          ),
-          // Keeps dark photos apart where they overlap.
-          foregroundDecoration: c == InkSet.dark
-              ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: c.line),
-                )
-              : null,
-          child: m == null
-              ? null
-              : MediaHero(
-                  m,
-                  // The same photo can be in the hand being put away.
-                  dealt: leads,
-                  viewed: false,
-                  child: MediaTile(
-                    m,
-                    size: side(place),
-                    radius: 22,
-                    duration: false,
-                  ),
-                ),
-        ),
-      ),
+// Where one hand is: how solid its front card is, how far it has risen into
+// place, and how far the two behind it have fanned out.
+typedef _Pose = ({double solid, double risen, double fan});
+
+// Moves the hands. The chosen one rises over the last and then fans out, while
+// the last folds back into its stack underneath. Choosing again in between
+// carries on from wherever every card is.
+class _Dealer {
+  _Dealer(this.deal, _Act first) : chosen = first, order = [first] {
+    // The first hand fans out from behind its front card.
+    from[first] = (solid: 1, risen: 1, fan: 0);
+  }
+  final Animation<double> deal;
+  _Act chosen;
+  // From the bottom up.
+  List<_Act> order;
+  Map<_Act, _Pose> from = {};
+  static const _away = (solid: 0.0, risen: 0.0, fan: 0.0);
+
+  static double _part(double t, double begin, double end, Curve curve) =>
+      curve.transform(((t - begin) / (end - begin)).clamp(0.0, 1.0));
+  static const _out = Curves.easeOutCubic;
+  // Opens a touch too far, then settles.
+  static const _open = Cubic(.24, 1.22, .42, 1);
+
+  _Pose pose(_Act act) {
+    final was = from[act] ?? _away;
+    final t = deal.value;
+    double to(double begin, double end, double t) => begin + (end - begin) * t;
+    if (act == chosen) {
+      return (
+        solid: to(was.solid, 1, _part(t, 0, .32, Curves.linear)),
+        risen: to(was.risen, 1, _part(t, 0, .8, _out)),
+        fan: to(was.fan, 1, _part(t, was.solid < 1 ? .3 : 0, 1, _open)),
+      );
+    }
+    // Under the chosen card it stays solid until it is out of sight. Above it,
+    // after a quick change of mind, it gives way instead.
+    final above = order.indexOf(act) > order.indexOf(chosen);
+    return (
+      solid: above
+          ? was.solid * (1 - _part(t, 0, .32, Curves.linear))
+          : t < .62
+          ? was.solid
+          : 0,
+      risen: to(was.risen, 0, _part(t, .1, .62, _out)),
+      fan: to(was.fan, 0, _part(t, 0, .5, _out)),
     );
   }
 
-  static final _smooth = CurveTween(curve: Curves.easeOutCubic);
+  void turn(_Act next) {
+    from = {for (final act in _Act.values) act: pose(act)};
+    order = [
+      for (final act in order)
+        if (from[act]!.solid > 0) act,
+    ];
+    if (!order.contains(next)) order.add(next);
+    chosen = next;
+  }
+}
+
+// The tabs' photos, each three held like a hand of cards. Every hand stays
+// mounted, and a deal only moves finished layers: nothing is built, laid out or
+// decoded for it, and at most the arriving front card is blended.
+class _Hand extends StatelessWidget {
+  const _Hand(this.hands, this.cards, this.leading, {required this.size});
+  final _Dealer hands;
+  final Map<_Act, List<Media>> cards;
+  final ValueListenable<_Act> leading;
+  final Size size;
+  // Pixels a photo is decoded at. The two tucked behind show little of
+  // themselves.
+  static int side(int place) => place == 0 ? 512 : 320;
+
+  Widget card(BuildContext context, Widget? photo) {
+    final c = context.ink;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        color: photo == null ? c.well : null,
+        boxShadow: c == InkSet.dark
+            ? null
+            : [
+                BoxShadow(
+                  color: c.scrim.withValues(alpha: .1),
+                  offset: const Offset(0, 6),
+                  blurRadius: 18,
+                ),
+              ],
+      ),
+      // Keeps dark photos apart where they overlap.
+      child: c == InkSet.dark
+          ? DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: c.line),
+              ),
+              child: photo,
+            )
+          : photo,
+    );
+  }
+
+  Widget tile(Media m, int place) =>
+      MediaTile(m, size: side(place), radius: 22, duration: false);
 
   @override
   Widget build(BuildContext context) {
-    const full = AlwaysStoppedAnimation(1.0);
-    final arriving = first ? full : deal.drive(_smooth);
-    final going = deal.drive(Tween(begin: 1.0, end: 0.0).chain(_smooth));
-    final rising = first
-        ? full
-        : deal.drive(CurveTween(curve: const Interval(0, 1 / 3)));
-    List<(Key, Widget)> hand(
-      String name,
-      List<Media> cards,
-      Animation<double> front,
-      Animation<double> sides, {
-      bool leads = false,
-    }) => [
-      for (final (i, m) in cards.take(3).indexed)
-        (
-          ValueKey('$name-${m.scanKey}'),
-          card(context, m, i, i == 0 ? front : sides, leads: leads && i == 0),
-        ),
-    ];
-    final now = hand(name, cards, rising, arriving, leads: true);
-    if (now.isEmpty) {
-      now.add((const ValueKey('empty'), card(context, null, 0, full)));
+    final places = <(_Act, int)>[];
+    final children = <Widget>[];
+    for (final MapEntry(key: act, value: photos) in cards.entries) {
+      for (final (i, m) in photos.take(3).indexed) {
+        places.add((act, i));
+        children.add(
+          KeyedSubtree(
+            key: ValueKey('${act.name}-${m.scanKey}'),
+            child: card(
+              context,
+              i > 0
+                  ? tile(m, i)
+                  : ValueListenableBuilder(
+                      valueListenable: leading,
+                      child: tile(m, i),
+                      // The same photo can lead more than one hand.
+                      builder: (_, lead, child) => MediaHero(
+                        m,
+                        dealt: lead == act,
+                        viewed: false,
+                        child: child!,
+                      ),
+                    ),
+            ),
+          ),
+        );
+      }
     }
-    final before = first || name == leavingName
-        ? const <(Key, Widget)>[]
-        : hand(leavingName, leaving, going, full);
-    Widget place(
-      (Key, Widget) card, {
-      double x = 0,
-      double y = 0,
-      double degrees = 0,
-      double scale = 1,
-    }) => Transform(
-      key: card.$1,
-      alignment: Alignment.bottomCenter,
-      transform: Matrix4.translationValues(x, y, 0)
-        ..rotateZ(degrees * math.pi / 180)
-        ..scaleByDouble(scale, scale, 1, 1),
-      child: card.$2,
-    );
+    if (children.isEmpty) {
+      return SizedBox.fromSize(size: size, child: card(context, null));
+    }
     return SizedBox.fromSize(
       size: size,
-      child: AnimatedBuilder(
-        animation: deal,
-        builder: (context, _) {
-          final t = deal.value;
-          final arrive = Curves.easeOutBack.transform(t);
-          final smooth = Curves.easeOutCubic.transform(t);
-          final spread = first ? arrive : 1 + .2 * math.sin(math.pi * t);
-          Iterable<Widget> fan(List<(Key, Widget)> cards) sync* {
-            for (final (i, card) in cards.skip(1).indexed) {
-              yield place(
-                card,
-                x: (i == 0 ? -34 : 34) * spread,
-                degrees: (i == 0 ? -5.2 : 5) * spread,
-                scale: .9,
-              );
-            }
-          }
-
-          final under = t < 1 ? before : const <(Key, Widget)>[];
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              ...fan(under),
-              ...fan(now),
-              if (under.isNotEmpty)
-                place(
-                  under.first,
-                  x: -40 * smooth,
-                  y: 10 * smooth,
-                  degrees: -5.5 * smooth,
-                  scale: 1 - .1 * smooth,
-                ),
-              first
-                  ? place(now.first)
-                  : place(
-                      now.first,
-                      y: 22 * (1 - arrive),
-                      degrees: 3.5 * (1 - arrive),
-                      scale: .9 + .1 * arrive,
-                    ),
-            ],
-          );
-        },
+      child: Flow(
+        clipBehavior: Clip.none,
+        delegate: _Dealt(hands, places),
+        children: children,
       ),
     );
   }
+}
+
+class _Dealt extends FlowDelegate {
+  _Dealt(this.hands, this.places) : super(repaint: hands.deal);
+  final _Dealer hands;
+  final List<(_Act, int)> places;
+
+  static Matrix4 _at(
+    Offset pivot, {
+    double x = 0,
+    double y = 0,
+    double degrees = 0,
+    double scale = 1,
+  }) => Matrix4.translationValues(pivot.dx + x, pivot.dy + y, 0)
+    ..rotateZ(degrees * math.pi / 180)
+    ..scaleByDouble(scale, scale, 1, 1)
+    ..translateByDouble(-pivot.dx, -pivot.dy, 0, 1);
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final size = context.size;
+    for (final act in hands.order) {
+      final (:solid, :risen, :fan) = hands.pose(act);
+      if (solid <= 0) continue;
+      // Small enough while away to be covered by the card in place.
+      final base = _at(
+        size.center(Offset.zero),
+        y: size.height * .025 * (1 - risen),
+        degrees: 2 * (1 - risen),
+        scale: .9 + .1 * risen,
+      );
+      for (final i in const [1, 2, 0]) {
+        final child = places.indexOf((act, i));
+        if (child < 0 || i > 0 && fan <= 0) continue;
+        final way = i == 1 ? -1 : 1;
+        context.paintChild(
+          child,
+          opacity: solid,
+          transform: i == 0
+              ? base
+              : base.multiplied(
+                  _at(
+                    size.bottomCenter(Offset.zero),
+                    x: way * 34 * fan,
+                    degrees: way * 5.1 * fan,
+                    scale: .9,
+                  ),
+                ),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Dealt old) =>
+      old.hands != hands || !listEquals(old.places, places);
 }
 
 // How much has been reviewed, as a dial.
@@ -1956,6 +2085,7 @@ class CleanPage extends ConsumerWidget {
                     weight: false,
                     soft: true,
                   ),
+                  SettingsButton(haptics: s.flag('haptic', true)),
                 ],
               ),
             ),

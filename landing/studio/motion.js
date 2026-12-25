@@ -19,25 +19,11 @@ function writeAll(){
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const compact=matchMedia('(max-width:1240px)')
 const finePointer=matchMedia('(hover:hover) and (pointer:fine)')
-const clamp=t=>Math.max(0,Math.min(1,t)),smooth=t=>clamp(t)**2*(3-2*clamp(t)),out=t=>1-(1-clamp(t))**3
-function settle(t){
- t=clamp(t)-1
- return 1+2.22*t*t*t+1.22*t*t
-}
+const clamp=t=>Math.max(0,Math.min(1,t)),smooth=t=>clamp(t)**2*(3-2*clamp(t))
 function animate(el,frames,duration){
  if(reduced.matches)return
  return el.animate(frames,{duration,easing:'cubic-bezier(.2,.75,.22,1)',fill:'backwards'})
 }
-
-/* ---------- Deck ---------- */
-const stage=$('#stage'),hint=$('#hint'),feedback=$('#feedback'),drift=$('.deck-drift')
-const names=['Coastal drive','Mountain meadow','Golden retriever','Summer evening','Santorini','Surf and sand','Poppies','Tokyo at dusk','Sunset cliffs']
-const order=[7,5,0,1,3,2,4,6,8]
-const colors={keep:'#c5f4a5',queue:'#ff7777',heart:'#f4c76b'}
-const result={keep:'Kept',queue:'Marked for review',heart:'Added to Favourites'}
-const lean=[0,-4.5,3.6,-2.4,4.2,-3.2,2.6,-4,3]
-const past=[],waiting=[]
-let w=1,busy=false,drag=null,playing=false,timer,token=0
 
 function print(id){
  const el=document.createElement('div')
@@ -46,84 +32,7 @@ function print(id){
  el.style.setProperty('--r',Math.floor(id/3))
  return el
 }
-const cards=order.map(id=>{
- const el=print(id)
- el.setAttribute('role','img')
- el.setAttribute('aria-label',names[id])
- $('#photos').append(el)
- return el
-})
-const frames=order.map(id=>{
- const el=document.createElement('div')
- el.append(print(id))
- $('#sheet').append(el)
- return el
-})
 
-const controls=Object.fromEntries(['keep','heart','queue'].map(name=>[name,$('[data-do="'+name+'"]')]))
-const sideOf=action=>action==='keep'?1:action==='queue'?-1:0
-// progress runs from a resting photo (0) to one that has left the stack (1).
-function paint(progress=0,action='',delta=null){
- const step=past.length,s=sideOf(action)
- const pull=smooth(progress/.3),fly=clamp((progress-.18)/.82)**1.7
- const rise=delta?.18*delta.t:.18*pull+.82*settle((progress-.3)/.7)
- const show=delta?delta.t:smooth(progress/.2)*(1-smooth((progress-.5)/.3))
- const dx=delta?delta.x:w*s*(.22*pull+1.5*fly)
- const dy=delta?delta.y:-w*((s?.022:.085)*pull+(s?.16:.95)*fly)
- cards.forEach((card,i)=>{
-   const k=i-step
-   card.classList.toggle('front',k===0)
-   card.setAttribute('aria-hidden',String(k!==0))
-   if(k<0||k>4){card.style.visibility='hidden';return}
-   card.style.visibility='visible'
-   card.style.zIndex=9-k
-   if(!k){
-     card.style.opacity=1-smooth((progress-.55)/.4)
-     card.style.transform='translate3d('+dx+'px,'+dy+'px,0) rotate('+dx/w*15+'deg) scale('+(1+.02*show-.12*fly)+')'
-     return
-   }
-   const d=k-rise,near=Math.min(1,Math.max(0,d))
-   card.style.opacity=clamp(4-d)
-   card.style.transform='translate3d('+Math.sign(lean[i])*near*w*.022+'px,'+d*w*.028+'px,0) rotate('+lean[i]*near+'deg) scale('+(1-.035*d)+')'
- })
- const gold=action==='heart'?show:0
- stage.style.setProperty('--gold-pull',gold)
- for(const name of ['keep','heart','queue']){
-   const pullOn=delta&&action===name?delta.t:0,button=controls[name]
-   button.style.scale=pullOn?1+.12*pullOn:''
-   button.firstElementChild.style.fill=name==='heart'&&pullOn?'color-mix(in srgb,currentColor '+Math.round(pullOn*100)+'%,transparent)':''
- }
- feedback.style.opacity=action?show:0
- if(action){
-   feedback.style.background=colors[action]
-   feedback.querySelector('use').setAttribute('href','#'+action)
-   feedback.style.transform='translate('+dx+'px,'+dy+'px) scale('+(.74+.26*show)+')'
- }
-}
-function tween(ms,fn){
- const id=++token
- return new Promise(resolve=>{
-   const start=performance.now()
-   function tick(now){
-     if(id!==token)return resolve(false)
-     const p=reduced.matches?1:clamp((now-start)/ms)
-     fn(p)
-     if(p<1)requestAnimationFrame(tick)
-     else resolve(true)
-   }
-   tick(start)
- })
-}
-function icon(name,cls){
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
- const use=document.createElementNS('http://www.w3.org/2000/svg','use')
- use.setAttribute('href','#'+name)
- if(cls)svg.setAttribute('class',cls)
- svg.append(use)
- return svg
-}
-// Rolls only the digits that change, upward for more and downward for less.
-// A new value takes over from the one on screen, so quick changes never queue.
 function roll(el,value){
  const next=String(value),was=el.dataset.value
  if(was===next)return
@@ -151,218 +60,6 @@ function roll(el,value){
    fresh.animate([{transform:'translateY('+-away+'%)'},{transform:'none'}],timing)
  })
 }
-const amount=action=>past.filter(a=>a===action).length
-function tallyText(){
- return [[amount('keep'),'kept'],[amount('heart'),'in Favourites'],[amount('queue'),'for review']]
-  .filter(([n])=>n).map(([n,label])=>n+' '+label).join(', ')
-}
-function say(message){
- const step=past.length,left=cards.length-step,finished=!left
- $('#undo').hidden=!step
- hint.textContent=message||(step?result[past.at(-1)]:finePointer.matches?'Swipe a photo or tap a button':'Swipe left, right or up')
- frames.forEach((frame,i)=>{
-   const action=past[i]||''
-   if((frame.dataset.action||'')!==action){
-     frame.querySelector('svg')?.remove()
-     if(action)frame.append(icon('mark-'+action))
-     frame.dataset.action=action
-   }
-   frame.className=action+(i===step?' now':'')
- })
- const count=$('#count')
- if(!step)count.textContent='Swipe to start'
- else{
-   if(!count.children.length)count.innerHTML='<span></span> reviewed, <span></span> left'
-   roll(count.children[0],step)
-   roll(count.children[1],left)
- }
- for(const action of ['keep','heart','queue'])roll($('[data-roll="'+action+'"]'),amount(action))
- $('#tally').textContent=tallyText()+'.'
- const held=document.activeElement
- $('#done').hidden=!finished
- all('[data-do]').forEach(b=>b.disabled=finished)
- if(finished&&held?.dataset?.do)$('#again').focus({preventScroll:true})
- if(!step&&held===document.body&&lastControl==='undo')stage.focus({preventScroll:true})
-}
-let lastControl=''
-
-// Scroll movement ends for good on the first drag, tap or key.
-function hold(){
- if(drift.classList.contains('held'))return
- const now=getComputedStyle(drift).transform
- drift.style.transform=now
- drift.classList.add('held')
- void drift.offsetWidth
- drift.style.transform='none'
-}
-function stop(){
- playing=false
- clearTimeout(timer)
- $('#play-demo span').textContent='Watch three swipes'
- $('#play-demo use').setAttribute('href','#play')
-}
-let finish=null
-async function decide(action,delta=null,undo=false){
- if(drag)return
- if(busy){
-   if(waiting.length<3)waiting.push([action,undo])
-   return
- }
- if(undo){
-   if(!past.length)return
-   action=past.at(-1)
- }else if(past.length===cards.length)return
- busy=true
- animate(undo?$('#undo svg'):$('[data-do="'+action+'"] svg'),
-  [{transform:'scale(1)'},{transform:'scale(.78)'},{transform:'scale(1.18)'},{transform:'scale(1)'}],360)
- if(undo){past.pop();$('#done').hidden=true}
- const start=delta?.t||0,s=sideOf(action)
- let over=false
- // Runs once, at the end of the movement or as soon as the next photo is touched.
- finish=()=>{
-   if(over)return
-   over=true
-   finish=null
-   if(!undo)past.push(action)
-   paint()
-   busy=false
-   say(undo?'Undone':'')
-   if(waiting.length)decide(waiting[0][0],null,waiting.shift()[1])
- }
- const settleUp=finish
- await tween(undo?420:500,p=>{
-   if(over)return
-   if(delta&&p<.3){
-     const q=smooth(p/.3)
-     paint(0,action,{t:start+(1-start)*q,x:delta.x+(s*.22*w-delta.x)*q,y:delta.y+(-(s?.022:.085)*w-delta.y)*q})
-   }else paint(undo?1-p:p,action)
- })
- settleUp()
-}
-function restart(){
- stop()
- waiting.length=0
- finish?.()
- token++
- busy=false
- drag=null
- past.length=0
- paint()
- say()
-}
-all('[data-do]').forEach(el=>el.onclick=()=>{stop();hold();decide(el.dataset.do)})
-$('#undo').onclick=()=>{
- stop();hold();lastControl='undo'
- decide('',null,true)
-}
-$('#again').onclick=()=>{restart();stage.focus({preventScroll:true})}
-const keycap=action=>{
- const key=$('kbd[data-key="'+action+'"]')
- key.classList.add('down')
- setTimeout(()=>key.classList.remove('down'),130)
-}
-stage.onkeydown=e=>{
- if(e.target!==stage)return
- if(e.key==='Escape'&&drag){letFall();return}
- if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='z'){
-   e.preventDefault()
-   if(!e.repeat){stop();hold();decide('',null,true)}
-   return
- }
- if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return
- const a={ArrowLeft:'queue',ArrowUp:'heart',ArrowRight:'keep'}[e.key]
- if(!a)return
- e.preventDefault()
- stop();hold()
- if(!e.repeat){keycap(a);decide(a)}
-}
-
-// The photo owns a finger that starts on it, in every direction and from the first pixel.
-// Only a clear left, right or upward pull past the threshold, or a quick flick, decides.
-const DEAD=8
-function dragInfo(e){
- const dx=e.clientX-drag.x,dy=e.clientY-drag.y,far=Math.hypot(dx,dy)
- const grip=clamp((far-DEAD)/DEAD),up=-dy>Math.abs(dx)
- const x=w*.75*Math.tanh(dx/(w*.75))*grip*(up?.35:1),y=Math.max(-.62*w,Math.min(dy,24))*grip*(up?1:.35)
- const main=up?-dy:Math.abs(dx),cross=up?Math.abs(dx):Math.abs(dy)
- return {x,y,a:up?'heart':dx>0?'keep':'queue',t:dy>0&&dy>Math.abs(dx)?0:clamp((main-DEAD)/(w*.3)),clear:main>cross*1.2,main}
-}
-function letFall(d=drag.last){
- const id=drag.id
- drag=null
- if(stage.hasPointerCapture(id))stage.releasePointerCapture(id)
- if(!d)return paint()
- tween(280,p=>{
-   const q=(1-out(p))*Math.cos(5*p)
-   paint(0,d.a,{x:d.x*q,y:d.y*q,t:d.t*(1-p)})
- }).then(done=>{if(done)paint()})
-}
-stage.onpointerdown=e=>{
- // A second finger means a pinch, so the photo goes back and nothing is decided.
- if(drag&&e.pointerId!==drag.id)return letFall()
- if(!e.isPrimary||e.button!==0||drag||!e.target.closest('#photos'))return
- // Swiping faster than the last photo leaves settles that photo first.
- if(finish){finish();token++}
- if(busy||past.length===cards.length)return
- stop();hold();token++
- drag={x:e.clientX,y:e.clientY,id:e.pointerId,at:e.timeStamp,ready:false}
- stage.classList.add('grabbing')
- stage.setPointerCapture(e.pointerId)
-}
-stage.onpointermove=e=>{
- if(drag?.id!==e.pointerId)return
- const d=dragInfo(e)
- if(d.t>=.92&&!drag.ready){
-   drag.ready=true
-   feedback.firstElementChild.animate([{scale:1},{scale:1.24},{scale:1}],180)
- }else if(d.t<.8)drag.ready=false
- drag.last=d
- paint(0,d.a,d)
-}
-stage.onpointerup=e=>{
- stage.classList.remove('grabbing')
- if(drag?.id!==e.pointerId)return
- const d=dragInfo(e),speed=d.main/Math.max(1,e.timeStamp-drag.at)
- if(d.clear&&d.t>0&&(d.t>=.92||speed>.4&&d.main>w*.14)){
-   drag=null
-   return decide(d.a,d)
- }
- letFall(d)
-}
-stage.onpointercancel=stage.onlostpointercapture=e=>{
- stage.classList.remove('grabbing')
- if(drag?.id===e.pointerId)letFall()
-}
-stage.oncontextmenu=e=>{if(!finePointer.matches)e.preventDefault()}
-stage.ondragstart=e=>e.preventDefault()
-
-$('#play-demo').onclick=()=>{
- if(playing)return stop()
- if(past.length>cards.length-3)restart()
- hold()
- playing=true
- $('#play-demo span').textContent='Pause'
- $('#play-demo use').setAttribute('href','#pause')
- let i=0
- async function play(){
-   if(!playing)return
-   await decide(['keep','heart','queue'][i++])
-   if(i===3)stop()
-   else if(playing)timer=setTimeout(play,900)
- }
- timer=setTimeout(play,250)
-}
-// Both calls to action lead to the deck, ready for the arrow keys. Only a click ever calls this.
-function openDemo(event,replay=false){
- event.preventDefault()
- stop()
- if(replay||past.length===cards.length)restart()
- travelTo('#try')
- stage.focus({preventScroll:true})
-}
-$('#demo').onclick=e=>openDemo(e)
-$('#replay').onclick=e=>openDemo(e,true)
-say()
 
 /* ---------- Download ---------- */
 // No public download yet, so the buttons say so. As links they keep their address and
@@ -624,7 +321,6 @@ document.addEventListener('focusin',e=>{
 document.addEventListener('keydown',e=>{
  if(e.key!=='Escape')return
  if(navOpen)menu(false,true)
- stop()
 })
 compact.onchange=()=>{hovered=focused=null;layoutNav()}
 
@@ -902,12 +598,12 @@ const leaves=[5,8,7].map(id=>{
  return el
 })
 const tracks=[
- ['.sheet-lines,.hero-type,.prints .pic,.try-panel',null,opening(0,1.08)],
- ['.brief,.deck-drift,.contact',null,opening(.3,1.08)],
+ ['.sheet-lines,.hero-type,.prints .pic,.how-panel',null,opening(0,1.08)],
  ['.story,.card,.swing,.stamp,.edge,.say,.say h3','.ways',scene],
  ...all('.scrap').map(el=>[el,'#scraps',contain(el.dataset.o/100,el.dataset.o/100+.18)]),
  ...all('.scrap').map(el=>[el.firstElementChild,'#scraps',contain(el.dataset.a/100,el.dataset.a/100+.11)]),
  ['.kind','#scraps',contain(.62,.7)],
+ ['.scraps-copy','#scraps',(box,vh)=>[box.top-vh,box.top-vh+$('.scraps-stage').offsetHeight]],
  ['.scraps-head','#scraps',contain(.26,.34)],
  ['.scraps-end span:first-child b','#scraps',contain(.76,.85)],
  ['.scraps-end span+span b','#scraps',contain(.81,.9)],
@@ -969,7 +665,6 @@ function placePrints(){
 let settling=false
 const rulerMarks=sections.map(()=>ticks.appendChild(document.createElement('i')))
 function measure(){
- w=stage.offsetWidth||w
  headerHeight=header.offsetHeight
  // The ending is pinned only when the whole closing composition fits under the header.
  const coda=$('.coda'),spare=coda.offsetHeight-coda.scrollHeight
@@ -991,7 +686,6 @@ function measure(){
  placeMark()
  layoutNav()
  place(true)
- if(!drag&&!busy)paint()
  update()
 }
 function update(){
@@ -1039,6 +733,7 @@ addEventListener('scroll',()=>{
 let measuring=0
 const remeasure=()=>{if(!settling)measuring||=requestAnimationFrame(()=>{measuring=0;measure()})}
 addEventListener('resize',remeasure)
+screen.orientation?.addEventListener('change',remeasure)
 addEventListener('load',()=>{
  if(arrival!=='navigate')land()
  // Until now an opened section link lands at once; from here on, links glide.
@@ -1052,6 +747,7 @@ new ResizeObserver(([entry])=>{
  mainSize=size
 }).observe(main)
 document.fonts.ready.then(remeasure)
+document.fonts.addEventListener('loadingdone',remeasure)
 reduced.addEventListener('change',remeasure)
 showTab(0)
 measure()
@@ -1130,7 +826,7 @@ function followCue(now){
 document.addEventListener('pointermove',e=>{
  if(e.pointerType!=='mouse'||!finePointer.matches||reduced.matches)return
  const over=e.target.closest?.('[data-cue]'),photo=e.target.closest?.('.prints .pic,.fan .pic')
- const named=over&&(over!==stage||e.target.classList.contains('front'))&&(over!==field||sorted&&e.target.closest('.scrap'))&&(over.id!=='pair'||e.target.closest('figure'))
+ const named=over&&(over!==field||sorted&&e.target.closest('.scrap'))&&(over.id!=='pair'||e.target.closest('figure'))
  if(!named&&!photo)return hideCue()
  cueX=e.clientX;cueY=e.clientY
  if(cueGone){seenX=cueX;seenY=cueY}

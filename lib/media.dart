@@ -50,11 +50,31 @@ class MediaTile extends StatelessWidget {
     this.size = 320,
     this.radius = 0,
     this.duration = true,
+    this.soft = false,
   });
+  // Shows a smaller preview that is already decoded until this size is ready.
+  final bool soft;
   final Media item;
   final int size;
   final double radius;
   final bool duration;
+  Widget? _smaller() {
+    for (final side in const [512, 320]) {
+      final image = Thumbnail(item, side);
+      if (side < size &&
+          PaintingBinding.instance.imageCache.containsKey(image)) {
+        return Image(
+          image: image,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          excludeFromSemantics: true,
+        );
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(radius),
@@ -70,6 +90,10 @@ class MediaTile extends StatelessWidget {
             image: Thumbnail(item, size),
             fit: BoxFit.cover,
             excludeFromSemantics: true,
+            frameBuilder: !soft
+                ? null
+                : (_, child, frame, _) =>
+                      frame == null ? _smaller() ?? child : child,
             errorBuilder: (_, e, s) =>
                 Icon(LucideIcons.cloudOff, color: context.ink.muted),
           ),
@@ -104,8 +128,22 @@ class MediaTile extends StatelessWidget {
 // of the same item, such as one in a tab behind this page, stay where they are.
 final _previewing = ValueNotifier<String?>(null);
 
+// The photo on its way from Home's hand to the top of a session's deck.
+final _dealing = ValueNotifier<String?>(null);
+void deal(Media? item) => _dealing.value = item?.key;
+bool get dealingPhoto => _dealing.value != null;
+
 class MediaHero extends StatelessWidget {
-  const MediaHero(this.item, {super.key, this.flying, required this.child});
+  const MediaHero(
+    this.item, {
+    super.key,
+    this.flying,
+    this.dealt = false,
+    this.viewed = true,
+    required this.child,
+  });
+  // Whether it takes part when a session opens, and when the viewer does.
+  final bool dealt, viewed;
   final Media item;
   final Widget child;
   // Shown in flight instead of [child], when that is costly to build twice.
@@ -126,16 +164,38 @@ class MediaHero extends StatelessWidget {
   );
   static Widget _flight(Widget child) =>
       child is _Flying ? child.flying : child;
+
+  // The front photo is already decoded on Home. Keep that exact crop in
+  // flight, without mounting another video player or waiting for a larger image.
+  static Widget _expand(
+    BuildContext _,
+    Animation<double> _,
+    HeroFlightDirection _,
+    BuildContext from,
+    BuildContext _,
+  ) => RepaintBoundary(
+    key: const ValueKey('session-photo-flight'),
+    child: _flight((from.widget as Hero).child),
+  );
+
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: _previewing,
-    child: Hero(
-      tag: 'media-${item.key}',
-      flightShuttleBuilder: _shuttle,
-      child: flying == null ? child : _Flying(flying!, child),
-    ),
-    builder: (_, key, child) =>
-        HeroMode(enabled: key == item.key, child: child!),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([_previewing, _dealing]),
+    child: flying == null ? child : _Flying(flying!, child),
+    builder: (_, child) {
+      final dealing = dealt && _dealing.value == item.key;
+      return HeroMode(
+        enabled: dealing || viewed && _previewing.value == item.key,
+        child: Hero(
+          tag: '${dealing ? "deal" : "media"}-${item.key}',
+          createRectTween: dealing
+              ? (begin, end) => RectTween(begin: begin, end: end)
+              : null,
+          flightShuttleBuilder: dealing ? _expand : _shuttle,
+          child: child!,
+        ),
+      );
+    },
   );
 }
 

@@ -9,6 +9,23 @@ import 'package:image/image.dart' as image;
 Future<String> fileDigest(String path) async =>
     (await sha256.bind(File(path).openRead()).first).toString();
 
+// Files up to this size are read whole. Larger ones are told apart by their ends
+// first, which rules out nearly every video of equal length without reading it.
+const wholeFile = 1 << 20;
+const _end = 1 << 16;
+Future<String> fileEdges(String path) async {
+  final file = await File(path).open();
+  try {
+    final length = await file.length();
+    final head = await file.read(_end);
+    await file.setPosition(length > _end ? length - _end : 0);
+    final tail = await file.read(_end);
+    return sha256.convert([...head, ...tail]).toString();
+  } finally {
+    await file.close();
+  }
+}
+
 typedef Features = ({int hash, double focus});
 Features features(Uint8List bytes) {
   final im = image.decodeImage(bytes);
@@ -31,16 +48,26 @@ Features features(Uint8List bytes) {
   }
   // Variance of a discrete Laplacian on a consistent thumbnail size.
   final grey = image.grayscale(im);
+  final width = grey.width, height = grey.height;
+  // Reading a pixel object for each sample took most of the time here.
+  final num Function(int x, int y) at;
+  if (grey.format == image.Format.uint8 && !grey.hasPalette) {
+    final raw = grey.toUint8List();
+    final step = grey.numChannels, row = grey.rowStride;
+    at = (x, y) => raw[y * row + x * step];
+  } else {
+    at = (x, y) => grey.getPixel(x, y).r;
+  }
   double sum = 0, squared = 0;
   int n = 0;
-  for (int y = 1; y < grey.height - 1; y += 2) {
-    for (int x = 1; x < grey.width - 1; x += 2) {
+  for (int y = 1; y < height - 1; y += 2) {
+    for (int x = 1; x < width - 1; x += 2) {
       final v =
-          4 * grey.getPixel(x, y).r -
-          grey.getPixel(x - 1, y).r -
-          grey.getPixel(x + 1, y).r -
-          grey.getPixel(x, y - 1).r -
-          grey.getPixel(x, y + 1).r;
+          4 * at(x, y) -
+          at(x - 1, y) -
+          at(x + 1, y) -
+          at(x, y - 1) -
+          at(x, y + 1);
       sum += v;
       squared += v * v;
       n++;

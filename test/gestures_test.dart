@@ -399,6 +399,8 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 420));
       await capture(tester, 'stats-$name-1');
+      // Tall enough to show what lies below the chart as well.
+      tester.view.physicalSize = const Size(390, 1300);
       await real(tester);
       await tester.pumpAndSettle();
       final below = tester.getTopLeft(find.text('Previous sessions')).dy;

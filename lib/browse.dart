@@ -15,6 +15,14 @@ import 'session.dart';
 import 'smart.dart';
 import 'discovery.dart' show largeFeed;
 import 'store.dart';
+import 'refresh.dart';
+import 'badges.dart';
+
+// Waits for the gallery even when it was already being read.
+Future<void> reload(Sift s) async {
+  await s.refresh();
+  await s.indexReady;
+}
 
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
@@ -31,24 +39,35 @@ class HomePage extends ConsumerWidget {
       textStyle: style(14, 500, colors.text),
       child: SafeArea(
         bottom: false,
-        child: RefreshIndicator(
-          onRefresh: s.refresh,
-          child: ListView(
+        child: SiftRefresh(
+          onRefresh: () => reload(s),
+          photos: s.media.take(3).where(s.isOpen).toList(),
+          haptics: s.flag('haptic', true),
+          builder: (context, physics) => ListView(
             key: const PageStorageKey('home'),
-            physics: const AlwaysScrollableScrollPhysics(),
+            physics: physics,
             padding: EdgeInsets.only(bottom: context.navClearance),
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(22, 10, 14, 10),
+                padding: const EdgeInsets.fromLTRB(20, 10, 16, 10),
                 child: Row(
                   children: [
-                    const Mark(size: 25),
-                    const SizedBox(width: 9),
-                    Text('Sift', style: style(21, 650, colors.text)),
+                    const Mark(size: 26),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Sift',
+                      style: style(
+                        23,
+                        680,
+                        colors.text,
+                      ).copyWith(letterSpacing: -.7),
+                    ),
                     const Spacer(),
                     RoundButton(
                       quiet: true,
                       tooltip: 'Statistics',
+                      // A badge is waiting to be seen.
+                      dot: s.newBadges.isNotEmpty,
                       onPressed: () => context.push('/stats'),
                       icon: const Icon(LucideIcons.chartColumn),
                     ),
@@ -209,7 +228,8 @@ class _Slot {
   final String tab, title, detail, action;
   final List<Media> cards;
   final double progress;
-  final VoidCallback? open;
+  // Given the photo on top, for it to lead the way.
+  final void Function(Media? from)? open;
 }
 
 // The next photos to sift, dealt as a hand of three. The tabs above choose
@@ -337,7 +357,7 @@ class _LivingStageState extends State<_LivingStage>
     required String title,
     required List<Media> items,
     required String Function(int left) action,
-    required VoidCallback open,
+    required void Function(Media? from) open,
     String? label,
     String? years,
     bool left = false,
@@ -367,14 +387,14 @@ class _LivingStageState extends State<_LivingStage>
       open: rest > 0
           ? open
           : marked > 0
-          ? () => context.push('/pending')
-          : () => context.go('/library'),
+          ? (_) => context.push('/pending')
+          : (_) => context.go('/library'),
     );
   }
 
   List<_Slot> slots() {
     final result = <_Slot>[];
-    final r = s.unfinished.firstOrNull;
+    final r = s.current;
     if (r != null) {
       result.add(
         _Slot(
@@ -386,7 +406,7 @@ class _LivingStageState extends State<_LivingStage>
           cards: s.upcoming(r).take(3).toList(),
           progress: r.count / r.keys.length,
           action: 'Resume session',
-          open: () => context.push('/session', extra: r),
+          open: (from) => openSession(context, s, r, from: from),
         ),
       );
     } else {
@@ -397,7 +417,7 @@ class _LivingStageState extends State<_LivingStage>
           title: 'Recent',
           items: s.media,
           action: (_) => 'Start sifting',
-          open: () => begin(context, s, 'Recent', s.media),
+          open: (from) => begin(context, s, 'Recent', s.media, from: from),
         ),
       );
     }
@@ -412,19 +432,27 @@ class _LivingStageState extends State<_LivingStage>
         items: s.anniversaries,
         action: (int n) => 'Sift $n ${n == 1 ? "memory" : "memories"}',
         // Dated, so an unfinished session is not resumed on another day.
-        open: () => begin(context, s, 'On this day · $date', s.anniversaries),
+        open: (Media? from) => begin(
+          context,
+          s,
+          'On this day · $date',
+          s.anniversaries,
+          from: from,
+        ),
       ),
       (
         name: 'Memories',
         items: s.memories,
         action: (int _) => 'Sift memories',
-        open: () => begin(context, s, 'Forgotten memories', s.memories),
+        open: (Media? from) =>
+            begin(context, s, 'Forgotten memories', s.memories, from: from),
       ),
       (
         name: 'Large files',
         items: s.large,
         action: (int _) => 'Sift large files',
-        open: () => begin(context, s, largeFeed, s.large, feed: largeFeed),
+        open: (Media? from) =>
+            begin(context, s, largeFeed, s.large, feed: largeFeed, from: from),
       ),
     ].where((e) => e.items.isNotEmpty);
     final choice =
@@ -460,7 +488,7 @@ class _LivingStageState extends State<_LivingStage>
           items: group,
           left: true,
           action: (_) => 'Sift ${DateFormat.MMMM().format(month)}',
-          open: () => begin(context, s, name, group),
+          open: (from) => begin(context, s, name, group, from: from),
         ),
       );
     }
@@ -495,8 +523,8 @@ class _LivingStageState extends State<_LivingStage>
               progress: 1,
               action: marked > 0 ? 'Review $marked marked' : 'Open Clean',
               open: marked > 0
-                  ? () => context.push('/pending')
-                  : () => context.go('/clean'),
+                  ? (_) => context.push('/pending')
+                  : (_) => context.go('/clean'),
             ),
           ]
         : slots();
@@ -511,6 +539,11 @@ class _LivingStageState extends State<_LivingStage>
     act = now.act;
     shown = now.cards;
     if (shown.isNotEmpty && deal.isDismissed) deal.forward();
+    final start = now.open;
+    final open = start == null ? null : () => start(shown.firstOrNull);
+    // Offered here for as long as something else leads the page.
+    final random = s.unfinished.where((r) => r.label == 'Random').firstOrNull;
+    void shuffle() => begin(context, s, 'Random', s.media.toList()..shuffle());
     final width = MediaQuery.sizeOf(context).width - 44;
     // Gives way on short screens, so the button below stays in reach.
     final height =
@@ -523,7 +556,7 @@ class _LivingStageState extends State<_LivingStage>
       children: [
         if (all.length > 1)
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
             child: RepaintBoundary(
               child: SlideSwitch(
                 [for (final e in all) e.tab],
@@ -535,13 +568,13 @@ class _LivingStageState extends State<_LivingStage>
         Semantics(
           button: true,
           label: '${now.action}, ${now.title}',
-          onTap: now.open,
+          onTap: open,
           excludeSemantics: true,
           child: Press(
-            enabled: now.open != null,
+            enabled: open != null,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: now.open,
+              onTap: open,
               child: Padding(
                 padding: const EdgeInsets.only(top: 6, bottom: 16),
                 child: SizedBox(
@@ -566,7 +599,7 @@ class _LivingStageState extends State<_LivingStage>
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
           child: Row(
             children: [
               Expanded(
@@ -584,9 +617,13 @@ class _LivingStageState extends State<_LivingStage>
                         now.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: style(17, 650, c.text),
+                        style: style(
+                          18,
+                          650,
+                          c.text,
+                        ).copyWith(letterSpacing: -.35),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
                         now.detail,
                         maxLines: 1,
@@ -603,23 +640,16 @@ class _LivingStageState extends State<_LivingStage>
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           child: Row(
             children: [
-              Expanded(child: _Go(now.action, now.open)),
-              const SizedBox(width: 9),
+              Expanded(child: _Go(now.action, open)),
+              const SizedBox(width: 12),
               Press(
                 enabled: !empty,
                 child: IconButton(
-                  tooltip: 'Random shuffle',
-                  onPressed: empty
-                      ? null
-                      : () => begin(
-                          context,
-                          s,
-                          'Random',
-                          s.media.toList()..shuffle(),
-                        ),
+                  tooltip: random == null ? 'Random shuffle' : 'Resume Random',
+                  onPressed: empty ? null : shuffle,
                   style: IconButton.styleFrom(
                     fixedSize: const Size.square(50),
                     backgroundColor: c.well,
@@ -632,6 +662,36 @@ class _LivingStageState extends State<_LivingStage>
             ],
           ),
         ),
+        if (random != null && random != s.current)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Well(
+              radius: 25,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+              onTap: () => openSession(context, s, random),
+              child: SizedBox(
+                height: 48,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Resume Random',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style(14, 600, c.text),
+                      ),
+                    ),
+                    Text(
+                      '${random.count} of ${random.keys.length}',
+                      style: style(13, 500, c.muted).tabular,
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(LucideIcons.chevronRight, size: 16, color: c.muted),
+                  ],
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -853,8 +913,9 @@ class _Hand extends StatelessWidget {
     BuildContext context,
     Media? m,
     int place,
-    Animation<double> opacity,
-  ) {
+    Animation<double> opacity, {
+    bool leads = false,
+  }) {
     final c = context.ink;
     return FadeTransition(
       opacity: opacity,
@@ -884,7 +945,18 @@ class _Hand extends StatelessWidget {
               : null,
           child: m == null
               ? null
-              : MediaTile(m, size: side(place), radius: 22, duration: false),
+              : MediaHero(
+                  m,
+                  // The same photo can be in the hand being put away.
+                  dealt: leads,
+                  viewed: false,
+                  child: MediaTile(
+                    m,
+                    size: side(place),
+                    radius: 22,
+                    duration: false,
+                  ),
+                ),
         ),
       ),
     );
@@ -904,15 +976,16 @@ class _Hand extends StatelessWidget {
       String name,
       List<Media> cards,
       Animation<double> front,
-      Animation<double> sides,
-    ) => [
+      Animation<double> sides, {
+      bool leads = false,
+    }) => [
       for (final (i, m) in cards.take(3).indexed)
         (
           ValueKey('$name-${m.scanKey}'),
-          card(context, m, i, i == 0 ? front : sides),
+          card(context, m, i, i == 0 ? front : sides, leads: leads && i == 0),
         ),
     ];
-    final now = hand(name, cards, rising, arriving);
+    final now = hand(name, cards, rising, arriving, leads: true);
     if (now.isEmpty) {
       now.add((const ValueKey('empty'), card(context, null, 0, full)));
     }
@@ -1246,12 +1319,13 @@ String _name(SmartMode mode) => switch (mode) {
   SmartMode.blur => 'Blurry',
 };
 
-typedef _Matches = ({int count, int sets, int size, bool partial});
+typedef _Matches = ({int count, int sets, int size, bool partial, bool busy});
 String _found(_Matches m, String unit) {
   final n = unit.endsWith('set') ? m.sets : m.count;
+  if (n == 0 && !m.busy) return 'None found';
   if (!m.partial) return tally(n, unit);
   return n == 0
-      ? 'Scan'
+      ? 'Scanning…'
       : '${NumberFormat.decimalPattern().format(n)}+ ${unit}s';
 }
 
@@ -1318,6 +1392,7 @@ _Matches _countMatches(Sift s, SmartMode mode) {
     count: count,
     sets: sets,
     size: size,
+    busy: scan.busy(mode),
     partial: scan.busy(mode) || scan.error != null || scan.failed(mode) > 0,
   );
 }
@@ -1331,6 +1406,10 @@ class _ModeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.ink;
     final found = _matches(s, mode);
+    final checked = s.discovery.progress(mode);
+    final percent = checked == null || checked.total == 0
+        ? null
+        : math.min(99, 100 * checked.done ~/ checked.total);
     return Semantics(
       button: true,
       child: Press(
@@ -1365,7 +1444,7 @@ class _ModeRow extends StatelessWidget {
                         ),
                         Text(
                           found.count == 0 && s.discovery.busy(mode)
-                              ? 'Scanning…'
+                              ? 'Scanning…${percent == null ? "" : " $percent%"}'
                               : _found(found, switch (mode) {
                                   SmartMode.duplicates => 'exact set',
                                   SmartMode.similar => 'lookalike set',
@@ -1702,14 +1781,14 @@ class _SizePicker extends StatelessWidget {
     // Keep the active 10/20-item preset visible until another size is chosen.
     final options = [if (s.limit != 0 && s.limit < 25) s.limit, 25, 50, 100, 0];
     final index = options.indexOf(s.limit);
-    // Drawn 34 high inside a 44 high target.
+    // Keep the visual track slim inside a full-height touch target.
     return SizedBox(
-      height: 44,
+      height: 48,
       child: Stack(
         children: [
           Positioned.fill(
-            top: 5,
-            bottom: 5,
+            top: 7,
+            bottom: 7,
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 shape: const StadiumBorder(),
@@ -1745,7 +1824,7 @@ class _SizePicker extends StatelessWidget {
                           s.set('limit', n);
                         },
                         child: SizedBox(
-                          height: 44,
+                          height: 48,
                           child: Center(
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
@@ -1845,180 +1924,186 @@ class CleanPage extends ConsumerWidget {
     final years = _years(s.memories);
     return SafeArea(
       bottom: false,
-      child: ListView(
-        key: const PageStorageKey('clean'),
-        padding: EdgeInsets.only(bottom: context.navClearance),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 16, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      'Clean',
-                      style: style(
-                        28,
-                        650,
-                        c.text,
-                      ).copyWith(letterSpacing: -.035 * 28),
-                    ),
-                  ),
-                ),
-                QueueButton(
-                  s.marked,
-                  () => context.push('/pending'),
-                  weight: false,
-                  soft: true,
-                ),
-              ],
-            ),
-          ),
-          ListenableBuilder(
-            listenable: _whileVisible(context, s.discovery),
-            builder: (context, _) => _Reclaimable(
-              _savings(s),
-              busy: SmartMode.values.any(s.discovery.busy),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Session size',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style(14, 500, c.muted),
-                  ),
-                ),
-                space,
-                SizedBox(
-                  width: math.min(226, MediaQuery.sizeOf(context).width * .6),
-                  child: _SizePicker(s),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: SizedBox(
-              height: 158,
+      child: SiftRefresh(
+        onRefresh: () => reload(s),
+        photos: s.media.take(3).where(s.isOpen).toList(),
+        haptics: s.flag('haptic', true),
+        builder: (context, physics) => ListView(
+          key: const PageStorageKey('clean'),
+          physics: physics,
+          padding: EdgeInsets.only(bottom: context.navClearance),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 16, 0),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: _Cover(
-                      title: 'Large videos',
-                      label: 'Large videos',
-                      detail:
-                          '${bytes(videos.fold<int>(0, (n, m) => n + m.size))} · ${tally(videos.length, 'video')}',
-                      none: 'No videos 50 MB+',
-                      icon: LucideIcons.film,
-                      item: videos.firstOrNull,
-                      open: () => begin(context, s, 'Large videos', videos),
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        'Clean',
+                        style: style(
+                          28,
+                          650,
+                          c.text,
+                        ).copyWith(letterSpacing: -.035 * 28),
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _Cover(
-                      title: 'Forgotten\nmemories',
-                      label: 'Forgotten memories',
-                      detail: [
-                        tally(s.memories.length, 'photo'),
-                        ?years,
-                      ].join(' · '),
-                      none: 'No older memories yet',
-                      icon: LucideIcons.clock,
-                      item: s.memories.firstOrNull,
-                      open: () =>
-                          begin(context, s, 'Forgotten memories', s.memories),
-                    ),
+                  QueueButton(
+                    s.marked,
+                    () => context.push('/pending'),
+                    weight: false,
+                    soft: true,
                   ),
                 ],
               ),
             ),
-          ),
-          const _QuietHead('Smart clean'),
-          Padding(
-            padding: gutter,
-            child: ListenableBuilder(
+            ListenableBuilder(
               listenable: _whileVisible(context, s.discovery),
-              builder: (context, _) => Column(
+              builder: (context, _) => _Reclaimable(
+                _savings(s),
+                busy: SmartMode.values.any(s.discovery.busy),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Row(
                 children: [
-                  const Divider(),
-                  for (final mode in const [
-                    SmartMode.duplicates,
-                    SmartMode.similar,
-                    SmartMode.screenshots,
-                    SmartMode.blur,
-                  ]) ...[_ModeRow(s, mode), const Divider()],
+                  Expanded(
+                    child: Text(
+                      'Session size',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: style(14, 500, c.muted),
+                    ),
+                  ),
+                  space,
+                  SizedBox(
+                    width: math.min(226, MediaQuery.sizeOf(context).width * .6),
+                    child: _SizePicker(s),
+                  ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 20),
-          if (started.isNotEmpty) ...[
-            const _QuietHead('In progress'),
-            _Index([
-              for (final r in started)
-                (
-                  icon: LucideIcons.play,
-                  label: r.label,
-                  value: '${r.count} / ${r.keys.length}',
-                  open: () => context.push('/session', extra: r),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: SizedBox(
+                height: 158,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _Cover(
+                        title: 'Large videos',
+                        label: 'Large videos',
+                        detail:
+                            '${bytes(videos.fold<int>(0, (n, m) => n + m.size))} · ${tally(videos.length, 'video')}',
+                        none: 'No videos 50 MB+',
+                        icon: LucideIcons.film,
+                        item: videos.firstOrNull,
+                        open: () => begin(context, s, 'Large videos', videos),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _Cover(
+                        title: 'Forgotten\nmemories',
+                        label: 'Forgotten memories',
+                        detail: [
+                          tally(s.memories.length, 'photo'),
+                          ?years,
+                        ].join(' · '),
+                        none: 'No older memories yet',
+                        icon: LucideIcons.clock,
+                        item: s.memories.firstOrNull,
+                        open: () =>
+                            begin(context, s, 'Forgotten memories', s.memories),
+                      ),
+                    ),
+                  ],
                 ),
-            ]),
+              ),
+            ),
+            const _QuietHead('Smart clean'),
+            Padding(
+              padding: gutter,
+              child: ListenableBuilder(
+                listenable: _whileVisible(context, s.discovery),
+                builder: (context, _) => Column(
+                  children: [
+                    const Divider(),
+                    for (final mode in const [
+                      SmartMode.duplicates,
+                      SmartMode.similar,
+                      SmartMode.screenshots,
+                      SmartMode.blur,
+                    ]) ...[_ModeRow(s, mode), const Divider()],
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 20),
-          ],
-          const _QuietHead('Browse'),
-          Padding(
-            padding: gutter,
-            child: Row(
-              children: [
-                for (final (i, (icon, label, open)) in [
+            if (started.isNotEmpty) ...[
+              const _QuietHead('In progress'),
+              _Index([
+                for (final r in started)
                   (
-                    LucideIcons.calendarDays,
-                    'Monthly',
-                    () => context.push('/months', extra: false),
+                    icon: LucideIcons.play,
+                    label: r.label,
+                    value: '${r.count} / ${r.keys.length}',
+                    open: () => openSession(context, s, r),
                   ),
-                  (
-                    LucideIcons.calendarRange,
-                    'Yearly',
-                    () => context.push('/months', extra: true),
-                  ),
-                ].indexed) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  Expanded(
-                    child: Well(
-                      radius: 13,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      onTap: open,
-                      child: SizedBox(
-                        height: 46,
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(icon, size: 16, color: c.text),
-                                const SizedBox(width: 7),
-                                Text(label, style: style(14, 600, c.text)),
-                              ],
+              ]),
+              const SizedBox(height: 20),
+            ],
+            const _QuietHead('Browse'),
+            Padding(
+              padding: gutter,
+              child: Row(
+                children: [
+                  for (final (i, (icon, label, open)) in [
+                    (
+                      LucideIcons.calendarDays,
+                      'Monthly',
+                      () => context.push('/months', extra: false),
+                    ),
+                    (
+                      LucideIcons.calendarRange,
+                      'Yearly',
+                      () => context.push('/months', extra: true),
+                    ),
+                  ].indexed) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(
+                      child: Well(
+                        radius: 13,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        onTap: open,
+                        child: SizedBox(
+                          height: 46,
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(icon, size: 16, color: c.text),
+                                  const SizedBox(width: 7),
+                                  Text(label, style: style(14, 600, c.text)),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2297,6 +2382,8 @@ class StatsPage extends ConsumerWidget {
                 ),
               ),
             ),
+            const Heading('Badges'),
+            Padding(padding: gutter, child: BadgeShelf(s)),
             const Heading('Reviewed by month'),
             Padding(padding: gutter, child: _MonthChart(s, monthly)),
             const Heading('Previous sessions'),

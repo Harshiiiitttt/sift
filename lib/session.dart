@@ -17,6 +17,72 @@ import 'totals.dart';
 import 'effects.dart' show DeletionStatus;
 import 'icons.dart';
 
+// Opens a session. When [from] is the photo it starts with, that photo flies
+// from where it is shown to the top of the deck.
+void openSession(BuildContext context, Sift s, Round r, {Media? from}) {
+  final first = s.opening(r) ? null : s.upcoming(r).firstOrNull;
+  final flies = !context.still && from != null && from.key == first?.key;
+  deal(flies ? from : null);
+  s.opened(r);
+  context.push('/session', extra: r);
+}
+
+// The deck rises and settles into place as the page behind it fades.
+Page<void> sessionRoute(BuildContext context, LocalKey key, Round round) {
+  final expand = dealingPhoto && !context.still;
+  return CustomTransitionPage(
+    key: key,
+    child: SessionPage(round),
+    transitionDuration: context.time(const Duration(milliseconds: 440)),
+    reverseTransitionDuration: context.time(Motion.sheet),
+    transitionsBuilder: (context, animation, _, child) {
+      // Fade through the canvas so the two sets of controls never overlap
+      // behind the photo. The deck stays still for the landing.
+      if (expand) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            FadeTransition(
+              opacity: animation.drive(
+                CurveTween(curve: const Interval(0, .3, curve: Curves.easeOut)),
+              ),
+              child: ColoredBox(color: context.ink.bg),
+            ),
+            FadeTransition(
+              opacity: animation.drive(
+                CurveTween(
+                  curve: const Interval(.3, .9, curve: Curves.easeOut),
+                ),
+              ),
+              child: child,
+            ),
+          ],
+        );
+      }
+      final rise = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+      return FadeTransition(
+        opacity: animation.drive(
+          CurveTween(curve: const Interval(0, .55, curve: Curves.easeOut)),
+        ),
+        child: ColoredBox(
+          color: context.ink.bg,
+          child: AnimatedBuilder(
+            animation: rise,
+            child: child,
+            builder: (_, child) => Transform.translate(
+              offset: Offset(0, 56 * (1 - rise.value)),
+              child: Transform.scale(
+                scale: .92 + .08 * rise.value,
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 Future<void> begin(
   BuildContext context,
   Sift s,
@@ -24,10 +90,11 @@ Future<void> begin(
   Iterable<Media> items, {
   int? limit,
   String? feed,
+  Media? from,
 }) async {
   final previous = s.unfinished.where((r) => r.label == label).firstOrNull;
   if (previous != null) {
-    context.push('/session', extra: previous);
+    openSession(context, s, previous, from: from);
     return;
   }
   final r = await s.start(label, items, limit ?? s.limit, feed: feed);
@@ -36,7 +103,7 @@ Future<void> begin(
     say(context, 'No unreviewed items in this selection.');
     return;
   }
-  context.push('/session', extra: r);
+  openSession(context, s, r, from: from);
 }
 
 class SessionPage extends ConsumerStatefulWidget {
@@ -126,8 +193,21 @@ class _SessionPageState extends ConsumerState<SessionPage> {
     life = AppLifecycleListener(onPause: timer.stop, onResume: timer.start);
   }
 
+  Animation<double>? arrival;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (arrival != null) return;
+    arrival = ModalRoute.of(context)?.animation?..addStatusListener(arrived);
+  }
+
+  void arrived(AnimationStatus status) {
+    if (status.isCompleted || status.isDismissed) deal(null);
+  }
+
   @override
   void dispose() {
+    arrival?.removeStatusListener(arrived);
     model.removeListener(fill);
     model.discovery.removeListener(fill);
     model.discovery.leave(this);
@@ -143,7 +223,10 @@ class _SessionPageState extends ConsumerState<SessionPage> {
   Widget build(BuildContext context) {
     final s = ref.watch(siftProvider);
     final r = widget.round;
-    final next = s.upcoming(r).take(5).toList();
+    // Hold on until the next photo is known, so none is passed over.
+    final next = s.opening(r)
+        ? const <Media>[]
+        : s.upcoming(r).take(5).toList();
     final waiting = s.loading || searching;
     // The check behind the last card has a moment to itself. Then the deck
     // fades out and the summary fades in, hardly overlapping.
@@ -191,18 +274,23 @@ class _SessionPageState extends ConsumerState<SessionPage> {
             children: [
               const LinearProgressIndicator(),
               gap,
-              const Text('Looking for more matches…'),
+              Text(
+                r.growing
+                    ? 'Looking for more matches…'
+                    : 'Opening your gallery…',
+              ),
               if (s.canUndo(r))
                 TextButton(
                   onPressed: () => s.undo(r),
                   child: const Text('Undo last swipe'),
                 ),
-              TextButton(
-                onPressed: () => setState(() {
-                  r.cap = r.keys.length;
-                }),
-                child: const Text('Finish with these items'),
-              ),
+              if (r.growing)
+                TextButton(
+                  onPressed: () => setState(() {
+                    r.cap = r.keys.length;
+                  }),
+                  child: const Text('Finish with these items'),
+                ),
             ],
           ),
         );
@@ -297,6 +385,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                     MediaHero(
                       item,
                       key: ValueKey(item.key),
+                      dealt: true,
                       flying: item.video ? MediaTile(item, size: side) : null,
                       child: item.video
                           ? InlineVideoCard(
@@ -306,7 +395,7 @@ class _SessionPageState extends ConsumerState<SessionPage> {
                               active: item == m,
                               playback: playback(item),
                             )
-                          : MediaTile(item, size: side),
+                          : MediaTile(item, size: side, soft: true),
                     ),
                 ],
                 caption: DateFormat.yMMMd().format(m.date),

@@ -236,18 +236,29 @@ class Mark extends StatelessWidget {
   @override
   Widget build(BuildContext context) => CustomPaint(
     size: Size.square(size),
-    painter: _SiftPainter(context.ink.lime),
+    painter: MarkPainter(context.ink.lime),
   );
 }
 
-class _SiftPainter extends CustomPainter {
-  _SiftPainter(this.tint);
+class MarkPainter extends CustomPainter {
+  const MarkPainter(this.tint, {this.apart = 0, this.turn = 0});
   final Color tint;
+  // How far its two halves are from meeting, from 0 to 1, and turns made.
+  final double apart, turn;
   @override
   void paint(Canvas canvas, Size s) {
     canvas.scale(s.width / 100);
     final p = Paint()..color = tint;
+    if (turn != 0) {
+      canvas
+        ..translate(50, 50)
+        ..rotate(2 * math.pi * turn)
+        ..translate(-50, -50);
+    }
     for (var i = 0; i < 2; i++) {
+      canvas
+        ..save()
+        ..translate(22 * apart, -34 * apart);
       canvas.drawRRect(
         RRect.fromLTRBR(35, 6, 99, 34, const Radius.circular(14)),
         p,
@@ -262,13 +273,15 @@ class _SiftPainter extends CustomPainter {
           ..close(),
         p,
       );
+      canvas.restore();
       canvas.translate(100, 100);
       canvas.rotate(math.pi);
     }
   }
 
   @override
-  bool shouldRepaint(_SiftPainter old) => old.tint != tint;
+  bool shouldRepaint(MarkPainter old) =>
+      old.tint != tint || old.apart != apart || old.turn != turn;
 }
 
 class Heading extends StatelessWidget {

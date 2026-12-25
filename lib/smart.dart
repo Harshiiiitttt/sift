@@ -237,6 +237,11 @@ class _SmartPageState extends ConsumerState<SmartPage> {
     final c = context.ink;
     final number = NumberFormat.decimalPattern();
     final busy = scan.busy(mode);
+    final checked = busy ? scan.progress(mode) : null;
+    // Without a figure until there is something to measure against.
+    final share = checked == null || checked.total == 0
+        ? null
+        : checked.done / checked.total;
     final chosen = pills[pill];
     // What the capsule lets through, and then the pill.
     final open = everything
@@ -330,8 +335,9 @@ class _SmartPageState extends ConsumerState<SmartPage> {
               child: SizedBox(
                 height: 2,
                 child: busy
-                    ? const LinearProgressIndicator(
+                    ? LinearProgressIndicator(
                         minHeight: 2,
+                        value: share,
                         semanticsLabel: 'Scanning on this device',
                       )
                     : null,
@@ -388,7 +394,20 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                         horizontal: 12,
                         vertical: 8,
                       ),
-                      child: Text(error, style: style(13, 500, c.dangerText)),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              error,
+                              style: style(13, 500, c.dangerText),
+                            ),
+                          ),
+                          QuietAction(
+                            'Try again',
+                            () => scan.watch(this, mode),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -419,6 +438,7 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                 hasScrollBody: false,
                 child: _AllDone(
                   mode,
+                  missed: scan.failed(mode),
                   sift: () => s.media.isEmpty
                       ? context.go('/home')
                       : begin(context, s, 'Recent', s.media),
@@ -431,8 +451,12 @@ class _SmartPageState extends ConsumerState<SmartPage> {
                     ? Padding(
                         padding: const EdgeInsets.all(20),
                         child: Text(
-                          'Matches will appear here as they’re found.',
-                          style: style(14, 450, c.muted),
+                          [
+                            if (checked != null && checked.total > 0)
+                              'Checked ${number.format(checked.done)} of ${tally(checked.total, 'file')}.',
+                            'Matches will appear here as they’re found.',
+                          ].join(' '),
+                          style: style(14, 450, c.muted).tabular,
                         ),
                       )
                     : sets.isEmpty
@@ -921,8 +945,15 @@ class _RowTitle extends StatelessWidget {
 
 // Nothing left here, and somewhere to go while it is going well.
 class _AllDone extends StatelessWidget {
-  const _AllDone(this.mode, {required this.sift, required this.back});
+  const _AllDone(
+    this.mode, {
+    required this.sift,
+    required this.back,
+    this.missed = 0,
+  });
   final SmartMode mode;
+  // Files that could not be read, so nobody is told they were checked.
+  final int missed;
   final VoidCallback sift, back;
   @override
   Widget build(BuildContext context) {
@@ -973,6 +1004,14 @@ class _AllDone extends StatelessWidget {
                 style: style(15, 450, c.muted).copyWith(height: 1.45),
               ),
             ),
+            if (missed > 0) ...[
+              const SizedBox(height: 10),
+              Text(
+                '${tally(missed, 'file')} could not be checked.',
+                textAlign: TextAlign.center,
+                style: style(13, 450, c.muted),
+              ),
+            ],
             const SizedBox(height: 28),
             DockPill('Sift recent photos', sift, arrow: true),
             const SizedBox(height: 8),

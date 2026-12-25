@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sift</title>
+<meta name="description" content="Sort your camera roll with a swipe. Sift finds duplicates and blurry photos on your phone, even offline. Try the sample gallery.">
+<script>
+/* The page decides where it starts: the hero, or a section named in the opened address.
+   Section links never write to the address, so a leftover hash after a reload is dropped. */
+history.scrollRestoration='manual'
+if(location.hash){
+  if(performance.getEntriesByType('navigation')[0]?.type!=='reload'||history.state?.linked)history.replaceState({...history.state,linked:true},'')
+  else history.replaceState(null,'',location.pathname+location.search)
+}
+document.documentElement.classList.add('js',CSS.supports('animation-timeline:view()')&&CSS.supports('timeline-scope:--a')?'native':'scrub')
+let saved=null
+try{saved=localStorage.getItem('sift-theme')}catch{}
+if(saved?saved==='light':matchMedia('(prefers-color-scheme:light)').matches)document.documentElement.classList.add('light')
+</script>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<link rel="preload" href="roll.webp" as="image" type="image/webp">
+<script>
+// Fonts load beside the styles over http; a local file may not preload them.
+if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders-Bold'])document.head.append(Object.assign(document.createElement('link'),{rel:'preload',as:'font',type:'font/woff2',crossOrigin:'',href:name+'.woff2'}))
+</script>
+</head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<clipPath id="cut"><path d="M-20-20H120V34.5H29.55L61.05 66H-20Z"/></clipPath>
+<symbol id="logo" viewBox="0 0 100 100"><g fill="none" stroke="currentColor" stroke-width="24" stroke-linecap="round"><path clip-path="url(#cut)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/><g transform="rotate(180 50 50)"><path clip-path="url(#cut)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/></g></g></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+<symbol id="heart" viewBox="0 0 24 24"><path d="M12 21S2 14.5 2 8.7C2 3 9 1.6 12 6.6 15 1.6 22 3 22 8.7 22 14.5 12 21 12 21Z"/></symbol>
+<symbol id="keep" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+<symbol id="queue" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14m-9 4v7m4-7v7"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3L21 11Q22.5 12 21 13L8 21Q6 22 6 20Z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
+<symbol id="undo-icon" viewBox="0 0 24 24"><path d="M4 9h10a6 6 0 0 1 0 12h-3M9 4 4 9l5 5"/></symbol>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
+<symbol id="moon" viewBox="0 0 24 24"><path d="M20 15a9 9 0 0 1-11-11A9 9 0 1 0 20 15Z"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+<symbol id="mark-keep" viewBox="0 0 40 50"><path pathLength="1" d="M8 27Q13 31 17 38 22 21 33 11"/></symbol>
+<symbol id="mark-heart" viewBox="0 0 40 50"><path pathLength="1" d="M20 39C8 31 5 24 7 18c3-7 11-5 13 2 3-8 12-8 13-1 1 7-5 13-14 21"/></symbol>
+<symbol id="mark-queue" viewBox="0 0 40 50"><path pathLength="1" d="M7 41Q18 28 34 9"/></symbol>
+<symbol id="back" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+<symbol id="images" viewBox="0 0 24 24"><rect x="7" y="3" width="14" height="14" rx="3"/><path d="M4 8v10q0 3 3 3h10M8 14l4-4 8 7"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 5 3 7.5 7 9 4-1.5 7-4 7-9V6Zm-3 9 2.2 2.2L15.5 10"/></symbol>
+</defs></svg>
+<script>
+/* A short scene, once per browser session. It covers the page without holding anything back:
+   it lets every click through, ends by itself in CSS, and gives way to the first input. */
+(()=>{
+ const type=performance.getEntriesByType('navigation')[0]?.type
+ if(location.hash||type==='back_forward'||matchMedia('(prefers-reduced-motion:reduce)').matches)return
+ let again=false
+ try{again=!!sessionStorage.getItem('sift-seen');sessionStorage.setItem('sift-seen','1')}catch{}
+ const root=document.documentElement
+ root.classList.add('entering',again?'brief-entry':'full-entry')
+ document.body.insertAdjacentHTML('afterbegin',`<div id="entry" aria-hidden="true">${again?'':`<div class="table"><i class="pic" style="--c:2;--r:0;--x:-38vw;--y:-30vh;--t:-14deg;--n:0"></i><i class="pic" style="--c:1;--r:1;--x:36vw;--y:-34vh;--t:11deg;--n:1"></i><i class="pic" style="--c:2;--r:1;--x:-46vw;--y:20vh;--t:9deg;--n:2"></i><i class="pic" style="--c:1;--r:2;--x:45vw;--y:16vh;--t:-12deg;--n:3"></i><i class="pic" style="--c:1;--r:0;--x:-15vw;--y:41vh;--t:7deg;--n:4"></i><i class="pic" style="--c:0;--r:2;--x:20vw;--y:43vh;--t:-8deg;--n:5"></i><i class="pic" style="--c:0;--r:0;--x:4vw;--y:-46vh;--t:5deg;--n:6"></i></div>`}<div class="sign"><svg viewBox="0 0 100 100"><clipPath id="cut-entry"><path d="M-20-20H120V34.5H29.55L61.05 66H-20Z"/></clipPath><g class="seg"><path clip-path="url(#cut-entry)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/></g><g class="seg" transform="rotate(180 50 50)"><path clip-path="url(#cut-entry)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/></g></svg></div></div>`)
+ const end=()=>{clearTimeout(timer);document.getElementById('entry')?.remove();root.classList.remove('entering','brief-entry','full-entry');for(const t of kinds)removeEventListener(t,end,true)}
+ const kinds=['pointerdown','wheel','touchstart','keydown'],timer=setTimeout(end,again?520:1560)
+ for(const t of kinds)addEventListener(t,end,{capture:true,passive:true})
+})()
+</script>
+<a class="skip" href="#try">Skip to the demo</a>
+<header>
+  <div class="bar">
+    <button id="menu" aria-label="Open menu" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 8h22"/><path d="M1 16h22"/></svg></button>
+    <nav id="nav" aria-label="Main">
+      <div class="half l"><a class="nav-item" href="#try">Demo</a><a class="nav-item" href="#how">How it works</a><a class="nav-item" href="#scraps">Screenshots</a><a class="nav-item" href="#clean">Smart clean</a></div>
+      <div class="half r"><a class="nav-item" href="#habit">Daily goals</a><a class="nav-item" href="#privacy">Privacy</a><a class="nav-item" href="#faq">FAQ</a><button class="nav-item get" type="button" data-label="Soon"><span>Download</span></button></div>
+      <span class="bracket start" aria-hidden="true"></span><span class="bracket end" aria-hidden="true"></span>
+    </nav>
+    <a href="#top" class="brand" aria-label="Sift, back to the start"><svg viewBox="0 0 100 100" aria-hidden="true"><clipPath id="cut-bar"><path d="M-20-20H120V34.5H29.55L61.05 66H-20Z"/></clipPath><g class="seg"><path clip-path="url(#cut-bar)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/></g><g class="seg" transform="rotate(180 50 50)"><path clip-path="url(#cut-bar)" d="M84 19.5H31.5a15.25 15.25 0 0 0 0 30.5H68.5a15.25 15.25 0 0 1 0 30.5H16"/></g></svg></a>
+    <div class="tools">
+      <button id="theme" aria-label="Switch to light theme"><svg><use href="#sun"/></svg></button>
+      <a class="git" href="https://github.com/Harshiiiitttt/sift" aria-label="Sift on GitHub"><svg class="cat" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .3C5.4.3 0 5.700 0 12.300c0 5.300 3.400 9.800 8.200 11.400.6.1.8-.3.8-.6v-2c-3.300.7-4-1.600-4-1.600-.6-1.400-1.400-1.800-1.400-1.800-1.100-.7.1-.7.1-.7 1.200.1 1.800 1.200 1.800 1.200 1.100 1.800 2.800 1.300 3.500 1 .1-.8.4-1.300.8-1.600-2.700-.3-5.500-1.300-5.500-5.900 0-1.300.5-2.400 1.200-3.200-.1-.3-.5-1.500.1-3.200 0 0 1-.3 3.300 1.200a11.500 11.500 0 0 1 6 0c2.300-1.500 3.300-1.200 3.300-1.200.7 1.700.2 2.900.1 3.200.8.800 1.200 1.900 1.200 3.200 0 4.600-2.800 5.600-5.500 5.900.4.400.8 1.100.8 2.200v3.300c0 .3.2.7.8.6A12 12 0 0 0 24 12.300C24 5.700 18.600.3 12 .3Z"/></svg><span>GitHub</span> <svg class="out"><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+  <div class="ticks" aria-hidden="true"><div class="travel"></div></div>
+</header>
+
+<main id="top">
+<div class="opening">
+  <section class="hero" aria-labelledby="title">
+    <div class="hero-frame">
+      <div class="sheet-lines" aria-hidden="true"></div>
+      <div class="hero-type">
+        <h1 id="title" class="crop"><span>Swipe.</span> <span>Sort.</span> <span>Sift.</span></h1>
+      </div>
+      <p class="intro">Clean up your camera roll, one swipe at a time. Free, private, and entirely offline.</p>
+      <div class="cta">
+        <a id="demo" class="primary" href="#try">Try the demo <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
+        <button id="download" class="quiet get" type="button" data-label="Coming soon"><span>Download app</span><svg viewBox="0 0 24 24" aria-hidden="true"><g class="drop"><path class="stem" d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/></g><path class="tray" d="M5 19.5h14"/></svg></button>
+      </div>
+      <div class="strays" aria-hidden="true"><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:1"></i></div>
+      <div class="prints" aria-hidden="true"><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:0;--r:0"></i></div>
+    </div>
+  </section>
+
+  <section id="try" aria-labelledby="try-title">
+    <div class="panel try-panel">
+      <div class="try">
+        <div class="brief">
+          <h2 id="try-title">Sort photos</h2>
+          <p>Drag the photo, tap a button, or press an arrow key. These are samples, so your own gallery is never touched.</p>
+          <ul class="keys">
+            <li class="queue"><svg><use href="#queue"/></svg><span><b>Left</b> marks for review</span></li>
+            <li class="heart"><svg><use href="#heart"/></svg><span><b>Up</b> adds to Favourites</span></li>
+            <li class="keep"><svg><use href="#keep"/></svg><span><b>Right</b> keeps the photo</span></li>
+          </ul>
+          <button id="play-demo" class="quiet"><svg><use href="#play"/></svg><span>Watch three swipes</span></button>
+        </div>
+        <div class="deck">
+          <div class="deck-drift">
+            <div id="stage" role="group" tabindex="0" data-cue="Swipe" aria-label="Sample photo deck. Left arrow marks for review, up arrow favourites, right arrow keeps, Control Z undoes." aria-keyshortcuts="ArrowLeft ArrowUp ArrowRight Control+Z" aria-describedby="hint">
+              <div id="photos"><noscript><i class="pic" style="--c:1;--r:2"></i><p>Turn on JavaScript to sort the sample photos.</p></noscript></div>
+              <div id="done" hidden><h3>All photos sorted</h3><p id="tally"></p><button id="again" class="primary">Sort again</button></div>
+              <div id="feedback" aria-hidden="true"><svg><use href="#keep"/></svg></div>
+            </div>
+          </div>
+          <div id="actions">
+            <button class="queue" data-do="queue" aria-label="Mark for review" title="Mark for review"><svg><use href="#queue"/></svg></button>
+            <button class="heart" data-do="heart" aria-label="Favourite" title="Favourite"><svg><use href="#heart"/></svg></button>
+            <button class="keep" data-do="keep" aria-label="Keep" title="Keep"><svg><use href="#keep"/></svg></button>
+          </div>
+          <div class="hintbar"><span id="hint" aria-live="polite">Swipe a photo or tap a button</span><button id="undo" hidden><svg><use href="#undo-icon"/></svg>Undo</button></div>
+          <div class="caps" aria-hidden="true"><span><kbd data-key="queue">←</kbd>Review</span><span><kbd data-key="heart">↑</kbd>Favourite</span><span><kbd data-key="keep">→</kbd>Keep</span></div>
+        </div>
+        <div class="contact">
+          <div id="sheet" aria-hidden="true"></div>
+          <p id="count">Swipe to start</p>
+          <ul id="counts"><li class="keep"><svg><use href="#keep"/></svg><span data-roll="keep">0</span> kept</li><li class="heart"><svg><use href="#heart"/></svg><span data-roll="heart">0</span> favourites</li><li class="queue"><svg><use href="#queue"/></svg><span data-roll="queue">0</span> to review</li></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<section id="how" class="wrap" aria-labelledby="how-title">
+  <div class="ways"><div class="story">
+    <div class="watch" aria-hidden="true"><div class="watch-frame crop"><div class="pile">
+      <div class="card e"><i class="pic" style="--c:1;--r:0"></i></div><div class="card d"><i class="pic" style="--c:1;--r:1"></i></div><div class="card c"><div class="swing"><i class="pic" style="--c:0;--r:1"></i><span class="stamp heart"><svg><use href="#heart"/></svg></span></div></div><div class="card b"><div class="swing"><i class="pic" style="--c:2;--r:2"></i><span class="stamp queue"><svg><use href="#queue"/></svg></span></div></div><div class="card a"><div class="swing"><i class="pic" style="--c:2;--r:0"></i><span class="stamp keep"><svg><use href="#keep"/></svg></span></div></div>
+      <span class="edge right keep"><svg><use href="#keep"/></svg></span><span class="edge left queue"><svg><use href="#queue"/></svg></span><span class="edge up heart"><svg><use href="#heart"/></svg></span>
+    </div></div></div>
+    <div class="tell">
+      <h2 id="how-title">Three ways to swipe.</h2>
+      <ol class="steps">
+<li class="step right"><div class="mini" aria-hidden="true"><i class="pic" style="--c:2;--r:0"></i><svg class="keep"><use href="#keep"/></svg></div><div class="say"><h3>Right to keep</h3><p>Leave the original in your gallery and move to the next photo.</p></div></li>
+<li class="step left"><div class="mini" aria-hidden="true"><i class="pic" style="--c:2;--r:2"></i><svg class="queue"><use href="#queue"/></svg></div><div class="say"><h3>Left to review</h3><p>Set a photo aside. You’ll see it again before you confirm deletion.</p></div></li>
+<li class="step up"><div class="mini" aria-hidden="true"><i class="pic" style="--c:0;--r:1"></i><svg class="heart"><use href="#heart"/></svg></div><div class="say"><h3>Up to favourite</h3><p>Save the shots you love to Favourites in Sift.</p></div></li>
+      </ol>
+    </div>
+  </div></div>
+</section>
+
+<section id="scraps" aria-labelledby="scraps-title">
+  <div class="scraps-stage">
+    <div class="scraps-head"><h2 id="scraps-title">You were definitely going to need that.</h2><p>Receipts. Conversations. Shopping lists. Screenshots from three summers ago.</p></div>
+    <p class="scraps-end"><span><b>Keep what matters.</b></span> <span><b>Clear the rest.</b></span></p>
+    <div class="field" data-cue="Drag" aria-hidden="true">
+      <span class="kind" data-kind="Receipts" style="--gx:-37.5;--nx:-24;--ny:-29">Receipts</span><span class="kind" data-kind="Conversations" style="--gx:-12.5;--nx:24;--ny:-29">Conversations</span><span class="kind" data-kind="Notes" style="--gx:12.5;--nx:-24;--ny:7">Notes</span><span class="kind" data-kind="Memes" style="--gx:37.5;--nx:24;--ny:7">Memes</span>
+      <div class="scrap" data-kind="Receipts" data-a="1.5" data-o="34" style="--w:13;--px:17;--py:-15;--pr:-6;--gx:-43;--gy:-6;--gr:-5;--mx:-30;--my:4;--nx:-34;--ny:-8;--a:1.5;--o:34"><div class="paper receipt"><b>Corner Café</b><p>Iced coffee<em>4.50</em></p><p>Sandwich<em>7.00</em></p><hr><p><b>Total</b><em><b>11.50</b></em></p><small>Thank you, come again</small></div></div>
+      <div class="scrap" data-kind="Receipts" data-a="9.3" data-o="36.2" style="--w:13;--px:45;--py:21;--pr:8;--gx:-32;--gy:-6;--gr:4;--mx:34;--my:38;--nx:-14;--ny:-8;--a:9.3;--o:36.2"><div class="paper ticket"><b>Parking</b><p>Level 3, bay 41</p><strong>Paid until 18:00</strong></div></div>
+      <div class="scrap" data-kind="Conversations" data-a="6.7" data-o="39" style="--w:18;--px:21;--py:12;--pr:5;--gx:-18;--gy:-6;--gr:-5;--mx:16;--my:14;--nx:14;--ny:-8;--a:6.7;--o:39"><div class="paper chat"><q class="me">Send me that photo.</q><q>Which one?</q><q class="me">The one from last year.</q></div></div>
+      <div class="scrap" data-kind="Notes" data-a="6.7" data-o="44" style="--w:13;--px:6;--py:33;--pr:-5;--gx:7;--gy:-6;--gr:-5;--mx:-34;--my:36;--nx:-34;--ny:28;--a:6.7;--o:44"><div class="paper list"><b>Shopping</b><ul><li>Milk</li><li>Bread</li><li>Coffee</li><li>Something I forgot</li></ul></div></div>
+      <div class="scrap" data-kind="Notes" data-a="9.3" data-o="46.2" style="--w:15;--px:31;--py:-34;--pr:6;--gx:18;--gy:-6;--gr:4;--mx:20;--my:28;--nx:-14;--ny:28;--a:9.3;--o:46.2"><div class="paper empty"><b>Things to remember</b></div></div>
+      <div class="scrap" data-kind="Notes" data-a="4.1" data-o="48.4" style="--w:15;--px:6;--py:-39;--pr:7;--gx:7;--gy:18;--gr:-3;--mx:6;--my:-2;--nx:-34;--ny:40;--a:4.1;--o:48.4"><div class="paper recipe"><i class="pic" style="--c:0;--r:2"></i><b>15-minute pasta</b><p>Lemon, chilli, a lot of cheese</p></div></div>
+      <div class="scrap" data-kind="Notes" data-a="1.5" data-o="50.6" style="--w:16;--px:-46;--py:45;--pr:-10;--gx:18;--gy:18;--gr:3.5;--mx:-42;--my:18;--nx:-14;--ny:40;--a:1.5;--o:50.6"><div class="paper trip"><i class="pic" style="--c:1;--r:1"></i><b>Three days by the sea</b><p>Day 1: do nothing</p></div></div>
+      <div class="scrap" data-kind="Memes" data-a="9.3" data-o="50" style="--w:17;--px:41;--py:45;--pr:5;--gx:32;--gy:-6;--gr:-5;--mx:-12;--my:44;--nx:14;--ny:28;--a:9.3;--o:50"><div class="paper meme"><strong>I have 4,000 screenshots</strong><strong>and no idea where any of them are</strong></div></div>
+      <div class="scrap" data-kind="Memes" data-a="11.9" data-o="52.2" style="--w:14;--px:-50;--py:-39;--pr:9;--gx:43;--gy:-6;--gr:4;--mx:44;--my:20;--nx:34;--ny:28;--a:11.9;--o:52.2"><div class="paper nest"><div><div><div><div><i class="pic" style="--c:2;--r:0"></i></div></div></div></div><small>Screenshot of a screenshot</small></div></div>
+      <div class="scrap" data-kind="Receipts" data-a="1.5" data-o="38.4" style="--w:13;--px:49;--py:-24;--pr:7;--gx:-32;--gy:18;--gr:-3;--mx:36;--my:2;--nx:-14;--ny:4;--a:1.5;--o:38.4"><div class="paper pass"><i class="pic" style="--c:2;--r:2"></i><b>Coast museum</b><p>Admit one, Saturday</p></div></div>
+      <div class="scrap" data-kind="Conversations" data-a="1.5" data-o="41.2" style="--w:15;--px:24;--py:43;--pr:-4;--gx:-18;--gy:18;--gr:4;--mx:2;--my:40;--nx:14;--ny:4;--a:1.5;--o:41.2"><div class="paper chat"><q>Is this the one?</q><div class="me shotpic"><i class="pic" style="--c:2;--r:1"></i></div><q>No, the other one.</q></div></div>
+      <div class="scrap" data-kind="Conversations" data-a="4.1" data-o="43.4" style="--w:17;--px:38;--py:-3;--pr:-5;--gx:-7;--gy:18;--gr:-3;--mx:-14;--my:16;--nx:34;--ny:4;--a:4.1;--o:43.4"><div class="paper chat two"><q>What was the Wi-Fi password?</q><q class="me">It is in my screenshots</q><q>So, never then</q></div></div>
+      <div class="scrap" data-kind="Memes" data-a="6.7" data-o="54.4" style="--w:14;--px:-27;--py:-45;--pr:-6;--gx:32;--gy:18;--gr:-3;--mx:40;--my:44;--nx:14;--ny:40;--a:6.7;--o:54.4"><div class="paper snap"><i class="pic" style="--c:1;--r:0"></i><strong>My storage, in my head</strong></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="clean" class="wrap" aria-labelledby="clean-title">
+  <div class="repeats">
+    <div><h2 id="clean-title">Find the repeats.</h2>
+      <p>Smart clean groups identical files and similar shots so you can choose a keeper. It also flags blurry photos and large videos.</p>
+      <button id="compare" class="primary" aria-pressed="false"><span>Compare shots</span> <svg><use href="#arrow"/></svg></button></div>
+    <div id="pair" data-cue="Compare" role="img" aria-label="Three similar shots of the same poppies: one clear, one darker, one out of focus">
+      <div class="spread one"><figure><i class="pic"></i><figcaption>Darker</figcaption></figure></div>
+      <div class="spread two"><figure><i class="pic"></i><figcaption>Out of focus</figcaption></figure></div>
+      <div class="spread three"><figure><i class="pic"></i><figcaption>Clear</figcaption></figure></div>
+    </div>
+  </div>
+  <div class="app"><div class="app-stage">
+    <div class="app-list" id="app-list" aria-label="App screens">
+<button id="tab-0" data-tab="0"><strong>Duplicates</strong><span>Identical files, matched by their contents. Keep one and mark the extra copies.</span></button>
+<button id="tab-1" data-tab="1"><strong>Similar</strong><span>Near matches in one set. Compare them and choose the one that stays.</span></button>
+<button id="tab-2" data-tab="2"><strong>Blurry</strong><span>Shots that may be out of focus, gathered for a second look.</span></button>
+<button id="tab-3" data-tab="3"><strong>Statistics</strong><span>Photos reviewed each month, and the size of the deletions you confirmed.</span></button>
+    <i class="tab-mark" aria-hidden="true"></i></div>
+    <div class="screens">
+      <div class="behind" aria-hidden="true"><div class="proofs on"><span class="print"><i class="pic" style="--c:1;--r:2"></i></span><span class="print"><i class="pic" style="--c:1;--r:2"></i></span></div><div class="proofs"><span class="print"><i class="pic" style="--c:0;--r:2"></i></span><span class="print"><i class="pic tight" style="--c:0;--r:2"></i></span></div><div class="proofs"><span class="print"><i class="pic soft" style="--c:2;--r:0"></i></span><span class="print"><i class="pic soft" style="--c:0;--r:0"></i></span></div><div class="proofs"><span class="print"><i class="pic" style="--c:2;--r:1"></i><svg class="queue"><use href="#mark-queue"/></svg></span><span class="print"><i class="pic" style="--c:0;--r:1"></i><svg class="keep"><use href="#mark-keep"/></svg></span></div></div>
+      <div class="device">
+<figure id="screen-0" class="screen on"><div class="shot" role="img" aria-label="Duplicates preview: three identical photos with a suggested keeper and two extras selected"><div class="phone" aria-hidden="true" data-ui="duplicates"><div class="ui ui-duplicates"><div class="u-bar"><span class="u-round"><svg><use href="#back"/></svg></span><b>Duplicates</b></div><div class="u-body"><p class="u-lead">3 identical photos</p>
+<div class="u-dupes"><div class="copy one"><i class="pic" style="--c:1;--r:1"></i><span class="u-tick"><svg><use href="#keep"/></svg></span></div><div class="copy two"><i class="pic" style="--c:1;--r:1"></i><span class="u-tick"><svg><use href="#keep"/></svg></span></div><div class="keeper"><i class="pic" style="--c:1;--r:1"></i><span class="u-pill">Suggested keeper</span></div></div></div>
+<div class="u-foot"><span>2 extras selected</span><b class="u-btn">Mark extras</b></div></div></div></div><figcaption>Duplicates</figcaption></figure>
+<figure id="screen-1" class="screen"><div class="shot" role="img" aria-label="Similar preview: two similar portraits side by side under the question Which one stays?"><div class="phone" aria-hidden="true" data-ui="similar"><div class="ui ui-similar"><div class="u-body"><h4>Which one stays?</h4><div class="u-versus"><div class="best"><i class="pic" style="--c:0;--r:1"></i><span class="u-heart"><svg><use href="#heart"/></svg></span><b class="u-btn">Keep this</b></div><div class="rest"><i class="pic near" style="--c:0;--r:1"></i><b class="u-btn line">Keep this</b></div></div><p class="u-link">Keep both</p></div></div></div></div><figcaption>Similar</figcaption></figure>
+<figure id="screen-2" class="screen"><div class="shot" role="img" aria-label="Blurry preview: a contact sheet of nine photos with two soft ones selected"><div class="phone" aria-hidden="true" data-ui="blurry"><div class="ui ui-blurry"><div class="u-bar"><span class="u-round"><svg><use href="#back"/></svg></span><b>Blurry</b></div><div class="u-body"><p class="u-lead">2 may be out of focus</p><div class="u-sheet"><div class="cell" style="--n:0"><i class="pic" style="--c:0;--r:0"></i></div><div class="cell soft" style="--n:1"><i class="pic" style="--c:2;--r:0"></i><span class="u-tick"><svg><use href="#keep"/></svg></span></div><div class="cell" style="--n:2"><i class="pic" style="--c:2;--r:2"></i></div><div class="cell" style="--n:3"><i class="pic" style="--c:2;--r:1"></i></div><div class="cell" style="--n:4"><i class="pic" style="--c:1;--r:0"></i></div><div class="cell soft" style="--n:5"><i class="pic" style="--c:0;--r:2"></i><span class="u-tick"><svg><use href="#keep"/></svg></span></div><div class="cell" style="--n:6"><i class="pic" style="--c:1;--r:2"></i></div><div class="cell" style="--n:7"><i class="pic" style="--c:1;--r:1"></i></div><div class="cell" style="--n:8"><i class="pic" style="--c:0;--r:1"></i></div></div></div><div class="u-foot"><span>2 selected</span><b class="u-btn">Sift these</b></div></div></div></div><figcaption>Blurry</figcaption></figure>
+<figure id="screen-3" class="screen"><div class="shot" role="img" aria-label="Statistics preview: sample data showing 248 of 640 photos reviewed, by month"><div class="phone" aria-hidden="true" data-ui="statistics"><div class="ui ui-statistics"><div class="u-bar"><span class="u-round"><svg><use href="#back"/></svg></span><b>Statistics</b></div><div class="u-body"><div class="u-total"><strong>248</strong><span>photos reviewed</span></div><div class="u-goal"><div class="u-track"><i style="--v:.39"></i></div><p>248 of 640 in the gallery</p></div><div class="u-card"><b>Reviewed by month</b><div class="u-chart"><div style="--v:0.254;--n:0"><em>18</em><i></i><span>Jul</span></div><div style="--v:0.451;--n:1"><em>32</em><i></i><span>Aug</span></div><div style="--v:0.380;--n:2"><em>27</em><i></i><span>Sep</span></div><div style="--v:0.648;--n:3"><em>46</em><i></i><span>Oct</span></div><div style="--v:0.761;--n:4"><em>54</em><i></i><span>Nov</span></div><div style="--v:1.000;--n:5"><em>71</em><i></i><span>Dec</span></div></div></div><div class="u-card u-fav"><span class="heart"><svg><use href="#heart"/></svg></span><b>31</b><span>added to Favourites</span></div><p class="u-note">Sample data</p></div></div></div></div><figcaption>Statistics</figcaption></figure>
+      </div>
+    </div>
+  </div></div>
+</section>
+
+<section id="habit" aria-labelledby="habit-title">
+  <div class="habit-stage">
+    <div class="habit-say">
+      <h2 id="habit-title">Make space a habit.</h2>
+      <p>A few photos today. A little more room tomorrow.</p>
+      <div class="goal"><span id="goal" data-roll>20</span><span>photos<br>at a time.</span></div>
+      <div class="pace" role="radiogroup" aria-label="Photos a day"><button type="button" role="radio" aria-checked="false" tabindex="-1" data-goal="10">10</button><button type="button" role="radio" aria-checked="true" tabindex="0" data-goal="20">20</button><button type="button" role="radio" aria-checked="false" tabindex="-1" data-goal="30">30</button><button type="button" role="radio" aria-checked="false" tabindex="-1" data-goal="50">50</button></div>
+      <p class="week"><span id="week" data-roll>140</span> photos a week</p>
+    </div>
+    <div class="week-view">
+      <div class="days" role="group" aria-label="Sample week"><button class="day" type="button" data-day="0" aria-pressed="false" aria-label="Monday"><span class="name">Mon</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:2;--r:2"></i></span></button><button class="day" type="button" data-day="1" aria-pressed="false" aria-label="Tuesday"><span class="name">Tue</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:0"></i></span></button><button class="day" type="button" data-day="2" aria-pressed="false" aria-label="Wednesday"><span class="name">Wed</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:0;--r:1"></i></span></button><button class="day" type="button" data-day="3" aria-pressed="false" aria-label="Thursday"><span class="name">Thu</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:2"></i></span></button><button class="day" type="button" data-day="4" aria-pressed="false" aria-label="Friday"><span class="name">Fri</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:0;--r:2"></i></span></button><button class="day" type="button" data-day="5" aria-pressed="false" aria-label="Saturday"><span class="name">Sat</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:2;--r:0"></i></span></button><button class="day" type="button" data-day="6" aria-pressed="false" aria-label="Sunday"><span class="name">Sun</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:1"></i></span></button></div>
+      <div class="day-sheet"><div class="day-prints" aria-hidden="true"><i class="pic"></i><i class="pic"></i><i class="pic"></i></div><div><h3 id="day-name">Monday</h3><p id="day-note" aria-live="polite"></p><p class="sample">Sample week</p></div></div>
+    </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <div class="panel home-panel">
+    <section id="privacy" aria-labelledby="privacy-title">
+      <div><h2 id="privacy-title">Your gallery stays on your phone.</h2>
+        <p>Sift scans locally. No accounts, ads, or uploads. You choose which photos it can see.</p></div>
+      <div class="shot privacy-shot" role="img" aria-label="Privacy preview: Sift works offline, with no accounts, uploads or ads"><span class="shot-drift"><div class="phone" aria-hidden="true" data-ui="privacy"><div class="ui ui-privacy"><div class="u-body u-mid"><span class="u-badge sq"><svg><use href="#lock"/></svg></span><h4>Your gallery stays on your phone.</h4><p class="u-sub">Sift works offline. No accounts, uploads, or ads.</p><div class="u-card u-line"><svg><use href="#shield"/></svg><b>100% on-device</b></div><div class="u-card u-line"><svg><use href="#keep"/></svg><b>Safe deletion review</b></div><div class="u-card u-line"><svg><use href="#images"/></svg><b>Duplicate and blur scans</b></div></div></div></div></span></div>
+    </section>
+    <section id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>
+      <div class="answers">
+      <details><summary>Does the demo access my photos?</summary><p>No. This demo only uses sample photos. Your choices reset when you reload the page.</p></details>
+      <details><summary>What if I swipe the wrong way?</summary><p>Tap Undo to reverse the last swipe. In the app, you can also restore a photo from the review queue before confirming deletion.</p></details>
+      <details><summary>Can I use Sift offline?</summary><p>Yes. The app stores your preferences and progress locally. You can keep sorting in airplane mode.</p></details>
+      <details><summary>How can I get Sift?</summary><p>The Flutter project and Android build instructions are available <a href="https://github.com/Harshiiiitttt/sift#readme">on GitHub</a>.</p></details>
+      </div>
+    </section>
+  </div>
+</div>
+</main>
+
+<footer>
+  <div class="ending">
+  <div class="reel" aria-hidden="true"><div class="reel-in"><div class="film"><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:0;--r:0"></i><i class="pic" style="--c:0;--r:2"></i><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:1"></i><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:0;--r:0"></i><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:1"></i><i class="pic" style="--c:0;--r:2"></i><i class="pic" style="--c:2;--r:1"></i><i class="pic" style="--c:2;--r:2"></i><i class="pic" style="--c:1;--r:2"></i><i class="pic" style="--c:0;--r:0"></i><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:2"></i><i class="pic" style="--c:0;--r:1"></i><i class="pic" style="--c:0;--r:0"></i><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:0;--r:2"></i><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:1"></i></div></div></div>
+  <div class="wrap coda">
+    <div class="finale">
+      <h2>Swipe. Sort. Sift.</h2>
+      <div class="fan" aria-hidden="true"><i class="pic" style="--c:2;--r:1"></i><i class="pic" style="--c:1;--r:2"></i><i class="pic" style="--c:2;--r:2"></i></div>
+    </div>
+    <a id="replay" class="primary" href="#try">Try the demo <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
+    <div class="foot-nav"><a href="#how">How it works</a><a href="#clean">Smart clean</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></div>
+    <div class="foot-row">
+      <a href="#top" class="brand" aria-label="Sift, back to the start"><svg aria-hidden="true"><use href="#logo"/></svg></a>
+      <a class="feedback" target="_blank" rel="noopener noreferrer" hidden>Leave feedback <svg><use href="#arrow"/></svg></a>
+      <a class="source" href="https://github.com/Harshiiiitttt/sift">GitHub <svg><use href="#arrow"/></svg></a>
+      <a href="#top" class="up">Back to top <svg><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+  </div>
+</footer>
+<div id="cue" aria-hidden="true"><i></i><span></span></div>
+<script src="motion.js"></script></body></html>

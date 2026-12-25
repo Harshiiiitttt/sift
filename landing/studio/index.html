@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sift</title>
-<meta name="description" content="Sort your camera roll with a swipe. Sift finds duplicates and blurry photos on your phone, even offline. Try the sample gallery.">
+<meta name="description" content="Sort your camera roll with a swipe. Sift finds duplicates and blurry photos on your phone, even offline. See how it works.">
 <script>
 /* The page decides where it starts: the hero, or a section named in the opened address.
    Section links never write to the address, so a leftover hash after a reload is dropped. */
@@ -31,9 +31,6 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
 <symbol id="heart" viewBox="0 0 24 24"><path d="M12 21S2 14.5 2 8.7C2 3 9 1.6 12 6.6 15 1.6 22 3 22 8.7 22 14.5 12 21 12 21Z"/></symbol>
 <symbol id="keep" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
 <symbol id="queue" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14m-9 4v7m4-7v7"/></symbol>
-<symbol id="play" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3L21 11Q22.5 12 21 13L8 21Q6 22 6 20Z" fill="currentColor" stroke="none"/></symbol>
-<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
-<symbol id="undo-icon" viewBox="0 0 24 24"><path d="M4 9h10a6 6 0 0 1 0 12h-3M9 4 4 9l5 5"/></symbol>
 <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
 <symbol id="moon" viewBox="0 0 24 24"><path d="M20 15a9 9 0 0 1-11-11A9 9 0 1 0 20 15Z"/></symbol>
 <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
@@ -60,12 +57,12 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
  for(const t of kinds)addEventListener(t,end,{capture:true,passive:true})
 })()
 </script>
-<a class="skip" href="#try">Skip to the demo</a>
+<a class="skip" href="#how">Skip to How it works</a>
 <header>
   <div class="bar">
     <button id="menu" aria-label="Open menu" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 8h22"/><path d="M1 16h22"/></svg></button>
     <nav id="nav" aria-label="Main">
-      <div class="half l"><a class="nav-item" href="#try">Demo</a><a class="nav-item" href="#how">How it works</a><a class="nav-item" href="#scraps">Screenshots</a><a class="nav-item" href="#clean">Smart clean</a></div>
+      <div class="half l"><a class="nav-item" href="#how">How it works</a><a class="nav-item" href="#scraps">Screenshots</a><a class="nav-item" href="#clean">Smart clean</a></div>
       <div class="half r"><a class="nav-item" href="#habit">Daily goals</a><a class="nav-item" href="#privacy">Privacy</a><a class="nav-item" href="#faq">FAQ</a><button class="nav-item get" type="button" data-label="Soon"><span>Download</span></button></div>
       <span class="bracket start" aria-hidden="true"></span><span class="bracket end" aria-hidden="true"></span>
     </nav>
@@ -80,6 +77,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
 
 <main id="top">
 <div class="opening">
+<div class="hero-track">
   <section class="hero" aria-labelledby="title">
     <div class="hero-frame">
       <div class="sheet-lines" aria-hidden="true"></div>
@@ -88,73 +86,39 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
       </div>
       <p class="intro">Clean up your camera roll, one swipe at a time. Free, private, and entirely offline.</p>
       <div class="cta">
-        <a id="demo" class="primary" href="#try">Try the demo <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
+        <a class="primary" href="#how">How it works <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
         <button id="download" class="quiet get" type="button" data-label="Coming soon"><span>Download app</span><svg viewBox="0 0 24 24" aria-hidden="true"><g class="drop"><path class="stem" d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/></g><path class="tray" d="M5 19.5h14"/></svg></button>
       </div>
       <div class="strays" aria-hidden="true"><i class="pic" style="--c:1;--r:0"></i><i class="pic" style="--c:0;--r:1"></i></div>
       <div class="prints" aria-hidden="true"><i class="pic" style="--c:2;--r:0"></i><i class="pic" style="--c:1;--r:1"></i><i class="pic" style="--c:0;--r:0"></i></div>
     </div>
   </section>
-
-  <section id="try" aria-labelledby="try-title">
-    <div class="panel try-panel">
-      <div class="try">
-        <div class="brief">
-          <h2 id="try-title">Sort photos</h2>
-          <p>Drag the photo, tap a button, or press an arrow key. These are samples, so your own gallery is never touched.</p>
-          <ul class="keys">
-            <li class="queue"><svg><use href="#queue"/></svg><span><b>Left</b> marks for review</span></li>
-            <li class="heart"><svg><use href="#heart"/></svg><span><b>Up</b> adds to Favourites</span></li>
-            <li class="keep"><svg><use href="#keep"/></svg><span><b>Right</b> keeps the photo</span></li>
-          </ul>
-          <button id="play-demo" class="quiet"><svg><use href="#play"/></svg><span>Watch three swipes</span></button>
-        </div>
-        <div class="deck">
-          <div class="deck-drift">
-            <div id="stage" role="group" tabindex="0" data-cue="Swipe" aria-label="Sample photo deck. Left arrow marks for review, up arrow favourites, right arrow keeps, Control Z undoes." aria-keyshortcuts="ArrowLeft ArrowUp ArrowRight Control+Z" aria-describedby="hint">
-              <div id="photos"><noscript><i class="pic" style="--c:1;--r:2"></i><p>Turn on JavaScript to sort the sample photos.</p></noscript></div>
-              <div id="done" hidden><h3>All photos sorted</h3><p id="tally"></p><button id="again" class="primary">Sort again</button></div>
-              <div id="feedback" aria-hidden="true"><svg><use href="#keep"/></svg></div>
-            </div>
-          </div>
-          <div id="actions">
-            <button class="queue" data-do="queue" aria-label="Mark for review" title="Mark for review"><svg><use href="#queue"/></svg></button>
-            <button class="heart" data-do="heart" aria-label="Favourite" title="Favourite"><svg><use href="#heart"/></svg></button>
-            <button class="keep" data-do="keep" aria-label="Keep" title="Keep"><svg><use href="#keep"/></svg></button>
-          </div>
-          <div class="hintbar"><span id="hint" aria-live="polite">Swipe a photo or tap a button</span><button id="undo" hidden><svg><use href="#undo-icon"/></svg>Undo</button></div>
-          <div class="caps" aria-hidden="true"><span><kbd data-key="queue">←</kbd>Review</span><span><kbd data-key="heart">↑</kbd>Favourite</span><span><kbd data-key="keep">→</kbd>Keep</span></div>
-        </div>
-        <div class="contact">
-          <div id="sheet" aria-hidden="true"></div>
-          <p id="count">Swipe to start</p>
-          <ul id="counts"><li class="keep"><svg><use href="#keep"/></svg><span data-roll="keep">0</span> kept</li><li class="heart"><svg><use href="#heart"/></svg><span data-roll="heart">0</span> favourites</li><li class="queue"><svg><use href="#queue"/></svg><span data-roll="queue">0</span> to review</li></ul>
-        </div>
-      </div>
-    </div>
-  </section>
 </div>
 
-<section id="how" class="wrap" aria-labelledby="how-title">
-  <div class="ways"><div class="story">
+<section id="how" aria-labelledby="how-title">
+  <div id="try" class="ways"><div class="how-panel"><div class="story panel wrap">
     <div class="watch" aria-hidden="true"><div class="watch-frame crop"><div class="pile">
       <div class="card e"><i class="pic" style="--c:1;--r:0"></i></div><div class="card d"><i class="pic" style="--c:1;--r:1"></i></div><div class="card c"><div class="swing"><i class="pic" style="--c:0;--r:1"></i><span class="stamp heart"><svg><use href="#heart"/></svg></span></div></div><div class="card b"><div class="swing"><i class="pic" style="--c:2;--r:2"></i><span class="stamp queue"><svg><use href="#queue"/></svg></span></div></div><div class="card a"><div class="swing"><i class="pic" style="--c:2;--r:0"></i><span class="stamp keep"><svg><use href="#keep"/></svg></span></div></div>
       <span class="edge right keep"><svg><use href="#keep"/></svg></span><span class="edge left queue"><svg><use href="#queue"/></svg></span><span class="edge up heart"><svg><use href="#heart"/></svg></span>
     </div></div></div>
     <div class="tell">
-      <h2 id="how-title">Three ways to swipe.</h2>
+      <h2 id="how-title">How it works</h2>
       <ol class="steps">
 <li class="step right"><div class="mini" aria-hidden="true"><i class="pic" style="--c:2;--r:0"></i><svg class="keep"><use href="#keep"/></svg></div><div class="say"><h3>Right to keep</h3><p>Leave the original in your gallery and move to the next photo.</p></div></li>
 <li class="step left"><div class="mini" aria-hidden="true"><i class="pic" style="--c:2;--r:2"></i><svg class="queue"><use href="#queue"/></svg></div><div class="say"><h3>Left to review</h3><p>Set a photo aside. You’ll see it again before you confirm deletion.</p></div></li>
 <li class="step up"><div class="mini" aria-hidden="true"><i class="pic" style="--c:0;--r:1"></i><svg class="heart"><use href="#heart"/></svg></div><div class="say"><h3>Up to favourite</h3><p>Save the shots you love to Favourites in Sift.</p></div></li>
       </ol>
     </div>
-  </div></div>
+  </div></div></div>
 </section>
+</div>
 
 <section id="scraps" aria-labelledby="scraps-title">
   <div class="scraps-stage">
-    <div class="scraps-head"><h2 id="scraps-title">You were definitely going to need that.</h2><p>Receipts. Conversations. Shopping lists. Screenshots from three summers ago.</p></div>
+    <div class="scraps-head"><div class="scraps-copy">
+      <h2 id="scraps-title">You were definitely going to need that.</h2>
+      <p>Receipts. Conversations. Shopping lists. Screenshots from three summers ago.</p>
+    </div></div>
     <p class="scraps-end"><span><b>Keep what matters.</b></span> <span><b>Clear the rest.</b></span></p>
     <div class="field" data-cue="Drag" aria-hidden="true">
       <span class="kind" data-kind="Receipts" style="--gx:-37.5;--nx:-24;--ny:-29">Receipts</span><span class="kind" data-kind="Conversations" style="--gx:-12.5;--nx:24;--ny:-29">Conversations</span><span class="kind" data-kind="Notes" style="--gx:12.5;--nx:-24;--ny:7">Notes</span><span class="kind" data-kind="Memes" style="--gx:37.5;--nx:24;--ny:7">Memes</span>
@@ -232,7 +196,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
     </section>
     <section id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>
       <div class="answers">
-      <details><summary>Does the demo access my photos?</summary><p>No. This demo only uses sample photos. Your choices reset when you reload the page.</p></details>
+      <details><summary>Does this walkthrough access my photos?</summary><p>No. The walkthrough uses sample photos.</p></details>
       <details><summary>What if I swipe the wrong way?</summary><p>Tap Undo to reverse the last swipe. In the app, you can also restore a photo from the review queue before confirming deletion.</p></details>
       <details><summary>Can I use Sift offline?</summary><p>Yes. The app stores your preferences and progress locally. You can keep sorting in airplane mode.</p></details>
       <details><summary>How can I get Sift?</summary><p>The Flutter project and Android build instructions are available <a href="https://github.com/Harshiiiitttt/sift#readme">on GitHub</a>.</p></details>
@@ -250,7 +214,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
       <h2>Swipe. Sort. Sift.</h2>
       <div class="fan" aria-hidden="true"><i class="pic" style="--c:2;--r:1"></i><i class="pic" style="--c:1;--r:2"></i><i class="pic" style="--c:2;--r:2"></i></div>
     </div>
-    <a id="replay" class="primary" href="#try">Try the demo <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
+    <a id="replay" class="primary" href="#how">How it works <span class="go" aria-hidden="true"><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></a>
     <div class="foot-nav"><a href="#how">How it works</a><a href="#clean">Smart clean</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></div>
     <div class="foot-row">
       <a href="#top" class="brand" aria-label="Sift, back to the start"><svg aria-hidden="true"><use href="#logo"/></svg></a>

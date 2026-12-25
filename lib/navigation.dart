@@ -44,8 +44,178 @@ class NavCapsule extends StatelessWidget {
   }
 }
 
+// One continuous position in tab units. Both the pages and the pill read it.
+// Only a completed journey changes the last settled tab.
+class TabMotion {
+  TabMotion(TickerProvider vsync, int index, {this.onChanged})
+    : position = AnimationController(
+        vsync: vsync,
+        upperBound: 3,
+        value: index.toDouble(),
+      ),
+      from = index.toDouble(),
+      target = index,
+      _settled = index;
+
+  final AnimationController position;
+  final VoidCallback? onChanged;
+  double from;
+  int target, _settled;
+  bool dragging = false;
+  bool paired = false;
+  double _stretchPhase = 0;
+
+  double get progress {
+    if (!position.isAnimating || from == target) return 1;
+    return ((position.value - from) / (target - from)).clamp(0.0, 1.0);
+  }
+
+  double get stretch =>
+      math.sin(_stretchPhase + (math.pi - _stretchPhase) * progress);
+
+  void glide(int index, {required bool still}) {
+    // Redirect without snapping a stretched pill back to its resting width.
+    _stretchPhase = math.asin(stretch);
+    from = position.value;
+    paired = target < 2 && index < 2 && from <= 1;
+    dragging = false;
+    target = index;
+    // animateTo cancels the previous ticker future, including its completion.
+    position
+        .animateTo(
+          index.toDouble(),
+          duration: still ? Duration.zero : const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+        )
+        .then((_) {
+          if (_settled == index || dragging || target != index) return;
+          _settled = index;
+          onChanged?.call();
+        });
+  }
+
+  void dispose() => position.dispose();
+}
+
+// Only Home and Clean share a horizontal gesture. Library and Settings
+// retain their own gestures and enter with a short lateral fade.
+class TabPages extends StatefulWidget {
+  const TabPages({
+    super.key,
+    required this.index,
+    required this.motion,
+    required this.select,
+    required this.children,
+  });
+  final int index;
+  final TabMotion motion;
+  final ValueChanged<int> select;
+  final List<Widget> children;
+  @override
+  State<TabPages> createState() => _TabPagesState();
+}
+
+class _TabPagesState extends State<TabPages> {
+  TabMotion get motion => widget.motion;
+  double travel = 0;
+
+  void start(DragStartDetails _) {
+    if (motion.position.value > 1) return;
+    motion.position.stop();
+    motion.dragging = true;
+    motion.paired = true;
+    travel = motion.position.value;
+  }
+
+  void drag(DragUpdateDetails details) {
+    if (!motion.dragging) return;
+    travel = (travel - details.delta.dx / context.size!.width).clamp(0.0, 1.0);
+    if (!context.still) motion.position.value = travel;
+  }
+
+  void end([DragEndDetails? details]) {
+    if (!motion.dragging) return;
+    motion.dragging = false;
+    final velocity = -(details?.primaryVelocity ?? 0) / context.size!.width;
+    final destination = details == null
+        ? widget.index
+        : velocity.abs() > .9
+        ? (velocity > 0 ? 1 : 0)
+        : travel.round();
+    if (destination == widget.index) {
+      motion.glide(destination, still: context.still);
+    } else {
+      widget.select(destination);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final beside = widget.index < 2;
+    // An accepted drag recognizer can report an OS cancellation as a normal
+    // end with zero velocity. Handle the raw event before it reaches the arena.
+    return Listener(
+      onPointerCancel: (_) => end(),
+      child: GestureDetector(
+        onHorizontalDragStart: beside ? start : null,
+        onHorizontalDragUpdate: beside ? drag : null,
+        onHorizontalDragEnd: beside ? end : null,
+        onHorizontalDragCancel: beside ? end : null,
+        excludeFromSemantics: true,
+        child: AnimatedBuilder(
+          animation: motion.position,
+          builder: (context, _) {
+            final sideBySide =
+                beside &&
+                motion.paired &&
+                motion.position.value != widget.index;
+            final arrival = sideBySide ? 1.0 : motion.progress;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                for (final (i, page) in widget.children.indexed)
+                  _page(i, page, sideBySide, arrival),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _page(int i, Widget page, bool sideBySide, double arrival) {
+    final active = i == widget.index;
+    final shown = active || sideBySide && i < 2;
+    final dx = sideBySide
+        ? i - motion.position.value
+        : (motion.target - motion.from).sign * .04 * (1 - arrival);
+    return Offstage(
+      offstage: !shown,
+      child: TickerMode(
+        enabled: shown,
+        child: IgnorePointer(
+          ignoring: !active,
+          child: FractionalTranslation(
+            translation: Offset(dx, 0),
+            child: Opacity(
+              opacity: arrival,
+              child: RepaintBoundary(child: page),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SiftNav extends StatefulWidget {
-  const SiftNav({super.key, required this.index, required this.select});
+  const SiftNav({
+    super.key,
+    required this.index,
+    required this.select,
+    this.motion,
+  });
+  final TabMotion? motion;
   final int index;
   final ValueChanged<int> select;
   @override
@@ -54,44 +224,32 @@ class SiftNav extends StatefulWidget {
 
 class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
   static const tabs = ['Home', 'Clean', 'Library', 'Settings'];
-  late final motion = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 430),
-    value: 1,
-  );
+  // Isolated previews of the bar have no shell to own its motion.
+  TabMotion? local;
+  TabMotion get tabsMotion =>
+      widget.motion ?? (local ??= TabMotion(this, widget.index));
   // Plays the new tab's own icon movement, a little longer than the pill's.
   late final iconMotion = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 620),
     value: 1,
   );
-  late double from = widget.index.toDouble();
-  late double to = from;
-  // The leading pill travels in ~230 ms, overshoots slightly, then compresses.
-  double center(double t) =>
-      from +
-      (to - from) *
-          const Cubic(.25, .66, .37, 1.13).transform((t * 1.24).clamp(0, 1));
   @override
   void didUpdateWidget(SiftNav oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.index != widget.index) {
-      from = center(motion.value);
-      to = widget.index.toDouble();
-      if (context.still) {
-        motion.value = 1;
-        iconMotion.value = 1;
-      } else {
-        motion.forward(from: 0);
-        iconMotion.forward(from: 0);
-      }
+    if (oldWidget.index == widget.index) return;
+    local?.glide(widget.index, still: context.still);
+    if (context.still) {
+      iconMotion.value = 1;
+    } else {
+      iconMotion.forward(from: 0);
     }
   }
 
   @override
   void dispose() {
     iconMotion.dispose();
-    motion.dispose();
+    local?.dispose();
     super.dispose();
   }
 
@@ -109,11 +267,14 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
             builder: (context, box) {
               final slot = box.maxWidth / 4;
               return AnimatedBuilder(
-                animation: Listenable.merge([motion, iconMotion]),
+                animation: Listenable.merge([tabsMotion.position, iconMotion]),
                 builder: (context, _) {
-                  final t = motion.value;
-                  final x = center(t);
-                  final stretch = math.sin(math.pi * (t * 1.55).clamp(0, 1));
+                  final t = tabsMotion.progress;
+                  final x = tabsMotion.position.value;
+                  final stretch = tabsMotion.stretch;
+                  // Stretch around the true center, even near the rail ends.
+                  final room = 2 * math.min(x, 3 - x);
+                  final width = math.min(.98 + .28 * stretch, 1 + room);
                   Widget pill(
                     String id,
                     double at,
@@ -148,9 +309,7 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                               if (t < 1)
                                 pill(
                                   'trail',
-                                  from +
-                                      (to - from) *
-                                          Curves.easeInOutCubic.transform(t),
+                                  x - (x - tabsMotion.from) * (1 - t),
                                   slot,
                                   height * .96,
                                   // Fades under the pill as it arrives.
@@ -162,11 +321,8 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                               pill(
                                 'pill',
                                 x,
-                                slot *
-                                    (.98 +
-                                        .34 * stretch -
-                                        .045 * math.sin(t * math.pi * 3)),
-                                height * (1 - .16 * stretch),
+                                slot * width,
+                                height * (1 - .09 * stretch),
                                 colors.lime,
                               ),
                             ],
@@ -184,6 +340,18 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                             builder: (context) {
                               final proximity = (1 - (i - x).abs() * 1.65)
                                   .clamp(0.0, 1.0);
+                              final active = i == widget.index;
+                              // Crossing a tab en route shouldn't select it.
+                              final fill =
+                                  active ||
+                                      tabsMotion.dragging ||
+                                      i == tabsMotion.from.round()
+                                  ? proximity
+                                  : 0.0;
+                              final lift = active && !context.still
+                                  ? math.sin(math.pi * iconMotion.value) *
+                                        proximity
+                                  : 0.0;
                               final color = Color.lerp(
                                 colors.muted,
                                 colors.contrast,
@@ -201,23 +369,28 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      CustomPaint(
-                                        size: const Size.square(23),
-                                        painter: _TabGlyph(
-                                          i,
-                                          color,
-                                          proximity,
-                                          i == widget.index
-                                              ? iconMotion.value
-                                              : 1,
+                                      Transform.translate(
+                                        offset: Offset(0, -1.6 * lift),
+                                        child: CustomPaint(
+                                          size: const Size.square(23),
+                                          painter: _TabGlyph(
+                                            i,
+                                            color,
+                                            fill,
+                                            active ? iconMotion.value : 1,
+                                          ),
                                         ),
                                       ),
-                                      const SizedBox(height: 3),
+                                      const SizedBox(height: 4),
                                       FittedBox(
                                         fit: BoxFit.scaleDown,
                                         child: Text(
                                           tabs[i],
-                                          style: style(11.5, 600, color),
+                                          style: style(
+                                            12,
+                                            active ? 650 : 550,
+                                            color,
+                                          ),
                                         ),
                                       ),
                                     ],

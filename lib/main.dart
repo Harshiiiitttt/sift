@@ -67,8 +67,14 @@ class _AppState extends ConsumerState<App> {
     initialLocation: ref.read(siftProvider).flag('onboarded') ? '/home' : '/',
     routes: [
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
-      StatefulShellRoute.indexedStack(
+      StatefulShellRoute(
         builder: (_, s, shell) => _Shell(shell),
+        navigatorContainerBuilder: (context, shell, children) => TabPages(
+          index: shell.currentIndex,
+          motion: context.findAncestorStateOfType<_ShellState>()!.tabs,
+          select: shell.goBranch,
+          children: children,
+        ),
         branches: [
           for (final e in const {
             '/home': HomePage(),
@@ -77,6 +83,8 @@ class _AppState extends ConsumerState<App> {
             '/settings': SettingsPage(),
           }.entries)
             StatefulShellBranch(
+              // A drag from Home shows it before it has been chosen.
+              preload: e.key == '/clean',
               routes: [
                 GoRoute(
                   path: e.key,
@@ -95,7 +103,8 @@ class _AppState extends ConsumerState<App> {
       GoRoute(path: '/pending', builder: (_, s) => const PendingPage()),
       GoRoute(
         path: '/session',
-        builder: (_, s) => SessionPage(s.extra! as Round),
+        pageBuilder: (context, s) =>
+            sessionRoute(context, s.pageKey, s.extra! as Round),
       ),
       GoRoute(
         path: '/smart',
@@ -118,6 +127,7 @@ class _AppState extends ConsumerState<App> {
       onPause: () => scan.paused = true,
       onResume: () {
         scan.paused = false;
+        scan.wake();
         refresh();
       },
     );
@@ -181,14 +191,24 @@ class _AppState extends ConsumerState<App> {
 }
 
 // Holds the tabs, and decides what Back means while no page is open above them.
-class _Shell extends StatefulWidget {
+class _Shell extends ConsumerStatefulWidget {
   const _Shell(this.shell);
   final StatefulNavigationShell shell;
   @override
-  State<_Shell> createState() => _ShellState();
+  ConsumerState<_Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<_Shell> {
+class _ShellState extends ConsumerState<_Shell>
+    with SingleTickerProviderStateMixin {
+  late final tabs = TabMotion(
+    this,
+    index,
+    onChanged: () {
+      if (mounted && ref.read(siftProvider).flag('haptic', true)) {
+        HapticFeedback.selectionClick();
+      }
+    },
+  );
   // Runs while a second Back would leave the app.
   Timer? leaving;
   int get index => widget.shell.currentIndex;
@@ -197,6 +217,7 @@ class _ShellState extends State<_Shell> {
   void didUpdateWidget(_Shell old) {
     super.didUpdateWidget(old);
     if (old.shell.currentIndex == index) return;
+    tabs.glide(index, still: context.still);
     leaving?.cancel();
     leaving = null;
   }
@@ -204,7 +225,16 @@ class _ShellState extends State<_Shell> {
   @override
   void dispose() {
     leaving?.cancel();
+    tabs.dispose();
     super.dispose();
+  }
+
+  void select(int to) {
+    if (to == index) {
+      if (tabs.dragging) tabs.glide(index, still: context.still);
+      return;
+    }
+    widget.shell.goBranch(to);
   }
 
   // Back undoes steps within the current tab only. Other tabs are places of
@@ -244,7 +274,7 @@ class _ShellState extends State<_Shell> {
       },
       child: Scaffold(
         extendBody: true,
-        body: _TabArrival(index: index, child: widget.shell),
+        body: widget.shell,
         // Its animation must not repaint the page behind it.
         bottomNavigationBar: RepaintBoundary(
           child: ValueListenableBuilder(
@@ -261,60 +291,9 @@ class _ShellState extends State<_Shell> {
                 ),
               ),
             ),
-            child: SiftNav(index: index, select: widget.shell.goBranch),
+            child: SiftNav(index: index, select: select, motion: tabs),
           ),
         ),
-      ),
-    ),
-  );
-}
-
-// A new tab fades in from the side it lies on. The tabs themselves stay alive
-// underneath, so none of them is rebuilt.
-class _TabArrival extends StatefulWidget {
-  const _TabArrival({required this.index, required this.child});
-  final int index;
-  final Widget child;
-  @override
-  State<_TabArrival> createState() => _TabArrivalState();
-}
-
-class _TabArrivalState extends State<_TabArrival>
-    with SingleTickerProviderStateMixin {
-  late final motion = AnimationController(
-    vsync: this,
-    duration: Motion.filter,
-    value: 1,
-  );
-  late final arrival = CurvedAnimation(
-    parent: motion,
-    curve: Curves.easeOutCubic,
-  );
-  double from = 0;
-  @override
-  void didUpdateWidget(_TabArrival old) {
-    super.didUpdateWidget(old);
-    if (old.index == widget.index || context.still) return;
-    from = widget.index > old.index ? 16 : -16;
-    motion.forward(from: 0);
-  }
-
-  @override
-  void dispose() {
-    arrival.dispose();
-    motion.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: arrival,
-    child: AnimatedBuilder(
-      animation: arrival,
-      child: widget.child,
-      builder: (_, child) => Transform.translate(
-        offset: Offset(from * (1 - arrival.value), 0),
-        child: child,
       ),
     ),
   );

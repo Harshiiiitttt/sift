@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:photo_manager/photo_manager.dart';
+import 'package:sift/analysis.dart';
 import 'package:sift/discovery.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/store.dart';
@@ -63,7 +64,7 @@ class Shot extends Media {
 
 class Clips extends Gallery {
   Clips(this.items);
-  final List<Media> items;
+  List<Media> items;
   @override
   Future<GalleryResult> load({
     bool ask = false,
@@ -173,9 +174,9 @@ void main() {
       s.discovery.start();
       await until(() => ready(s));
       expect(log, [
+        ...List.filled(2, 'hash'),
         ...List.filled(24, 'visual'),
         ...List.filled(2, 'text'),
-        ...List.filled(2, 'hash'),
       ]);
       int found(SmartMode m) =>
           s.discovery.groups[m]!.values.fold(0, (n, g) => n + g.length);
@@ -234,17 +235,126 @@ void main() {
       await s.db.close();
     });
 
-    test('files of unknown size are only hashed on request', () async {
+    test('a file of unknown size is measured, not compared with all', () async {
+      // The first two hold three bytes, though only one is listed that way.
       final s = await open([
-        for (int i = 0; i < 4; i++) Shot(i, png, i * 10, log, source: file),
+        Shot(0, png, 0, log, source: file),
+        Shot(1, png, 3, log, source: file),
+        for (int i = 2; i < 40; i++) Shot(i, png, i * 10, log, source: file),
       ]);
       s.discovery.start();
-      await until(() => !s.discovery.busy(SmartMode.similar));
-      await Future<void>.delayed(const Duration(milliseconds: 80));
-      expect(log, isNot(contains('hash')));
-      s.discovery.watch(s, SmartMode.duplicates);
       await until(() => !s.discovery.busy(SmartMode.duplicates));
-      expect(s.discovery.groups[SmartMode.duplicates]!.values.single.length, 4);
+      expect(
+        s.discovery.groups[SmartMode.duplicates]!.values.single.map(
+          (m) => m.id,
+        ),
+        unorderedEquals(['shot-0', 'shot-1']),
+      );
+      // Once to measure, then once for each of the two that match in size.
+      expect(log.where((e) => e == 'hash').length, 3);
+      await until(() => ready(s));
+      s.discovery.dispose();
+      await s.db.close();
+    });
+
+    test('an empty duplicates scan ends, also with unreadable files', () async {
+      final s = await open([
+        for (int i = 0; i < 6; i++) Shot(i, png, 100 + i, log, source: file),
+        // Two of one size that the system will not hand over, and one unsized.
+        for (int i = 6; i < 8; i++) Shot(i, png, 500, log),
+        Shot(8, png, 0, log),
+      ]);
+      s.discovery.watch(s, SmartMode.duplicates);
+      s.discovery.start();
+      await until(() => !s.discovery.busy(SmartMode.duplicates));
+      expect(s.discovery.groups[SmartMode.duplicates], isEmpty);
+      expect(s.discovery.error, isNull);
+      expect(s.discovery.failed(SmartMode.duplicates), 3);
+      final checked = s.discovery.progress(SmartMode.duplicates)!;
+      expect(checked, (done: 3, total: 3));
+      s.discovery.dispose();
+      await s.db.close();
+    });
+
+    test('long files are read whole only when their ends agree', () async {
+      Future<File> long(String name, {int first = 0, int middle = 0}) {
+        final data = Uint8List(wholeFile + 5000);
+        data[0] = first;
+        data[data.length ~/ 2] = middle;
+        return File('${dir.path}/$name').writeAsBytes(data);
+      }
+
+      final a = await long('long-a');
+      final clips = [
+        Clip(1, a),
+        Clip(2, a),
+        Clip(3, await long('long-b', first: 1)),
+        // The same ends as the first two, and other contents.
+        Clip(4, await long('long-c', middle: 1)),
+      ];
+      final s = await open(clips);
+      s.discovery.start();
+      await until(() => ready(s));
+      final found = s.discovery.groups[SmartMode.duplicates]!.values;
+      expect(
+        found.where((g) => g.length > 1).single.map((m) => m.id),
+        unorderedEquals(['clip-1', 'clip-2']),
+      );
+      expect(clips.map((m) => m.reads), [2, 2, 1, 2]);
+      s.discovery.dispose();
+      await s.db.close();
+
+      // Everything is known the next time.
+      final again = await open(clips);
+      again.discovery.start();
+      await until(() => ready(again));
+      expect(clips.map((m) => m.reads), [2, 2, 1, 2]);
+      expect(
+        again.discovery.groups[SmartMode.duplicates]!.values.where(
+          (g) => g.length > 1,
+        ),
+        hasLength(1),
+      );
+      again.discovery.dispose();
+      await again.db.close();
+    });
+
+    test('a full hash from an older version is still matched', () async {
+      final data = Uint8List(wholeFile + 5000);
+      final a = await File('${dir.path}/old').writeAsBytes(data);
+      final clips = [Clip(1, a), Clip(2, a), Clip(3, a)];
+      final s = await open(clips);
+      await s.db.insert('scans', {
+        'media': clips[1].scanKey,
+        'hash': await fileDigest(a.path),
+      });
+      s.discovery.start();
+      await until(() => ready(s));
+      expect(s.discovery.groups[SmartMode.duplicates]!.values.single.length, 3);
+      expect(clips[1].reads, 0);
+      s.discovery.dispose();
+      await s.db.close();
+    });
+
+    test('a changed gallery keeps what was already found', () async {
+      final items = [
+        for (int i = 0; i < 6; i++) Shot(i, png, 100 + i, log, source: file),
+      ];
+      final gallery = Clips(items);
+      final s = await Sift.open(
+        factory: databaseFactoryFfi,
+        path: '${dir.path}/warm.db',
+        gallery: gallery,
+      );
+      await s.refresh();
+      s.discovery.start();
+      await until(() => ready(s));
+      log.clear();
+      gallery.items = [Shot(9, png, 900, log), ...items];
+      await s.refresh();
+      await until(() => ready(s) && log.isNotEmpty);
+      expect(log, ['visual']);
+      expect(s.discovery.groups[SmartMode.blur]!.values.single.length, 7);
       s.discovery.dispose();
       await s.db.close();
     });

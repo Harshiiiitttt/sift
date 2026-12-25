@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -34,6 +35,9 @@ const milestones = [
 int milestoneFor(int freed) =>
     milestones.lastWhere((m) => m <= freed, orElse: () => 0);
 String milestoneLabel(int size) => bytes(size).replaceFirst('.0', '');
+
+// Freed space that earns a badge in Statistics.
+const badges = [100000000, 500000000, 1000000000];
 
 enum Decision { keep, trash, star }
 
@@ -127,6 +131,9 @@ class Sift extends ChangeNotifier {
     await db.execute('ALTER TABLE sessions ADD COLUMN cap INTEGER DEFAULT 0');
   }
 
+  static Future<void> _upgrade4(Database db) =>
+      db.execute('ALTER TABLE scans ADD COLUMN edge TEXT');
+
   final Gallery gallery;
   final prefs = <String, dynamic>{};
   final states = <String, Decision>{};
@@ -144,6 +151,8 @@ class Sift extends ChangeNotifier {
   int videoBytes = 0;
   PermissionState? permission;
   bool loading = false, deleting = false;
+  // The gallery is being read for the first time, and arrives in pages.
+  bool _filling = false;
   String? error;
   bool _again = false;
   Completer<void>? _indexing;
@@ -184,9 +193,12 @@ class Sift extends ChangeNotifier {
       ? reviewed
       : _progress[group] ??
             group.where((m) => states.containsKey(m.key)).length;
+  // Reviewed items that are now protected, so left out of what is offered.
+  int _hidden = 0;
   void _progressFor(Media m, int delta) {
     reviewed += delta;
     final listed = !isProtected(m);
+    if (!listed) _hidden += delta;
     final month = listed ? months[m.month] : null;
     if (month != null) _progress[month] = (_progress[month] ?? 0) + delta;
     if (listed && !m.video) {
@@ -309,6 +321,18 @@ class Sift extends ChangeNotifier {
       !isProtected(m) && (!m.video || flag('videos', true));
   // Progress through everything a session could offer from these items.
   ({int done, int total}) progress(Iterable<Media> items) {
+    // Whole lists keep a running count, so a large gallery is not read through
+    // each time Home is updated.
+    if (flag('videos', true)) {
+      if (identical(items, media)) {
+        return (done: reviewed - _hidden, total: media.length - shielded);
+      }
+      if (items is List<Media>) {
+        if (_progress[items] case final done?) {
+          return (done: done, total: items.length);
+        }
+      }
+    }
     int done = 0, total = 0;
     for (final m in items) {
       if (!_listed(m)) continue;
@@ -338,6 +362,19 @@ class Sift extends ChangeNotifier {
 
   // Highest cleanup milestone so far, and the one passed by the last deletion.
   int get milestone => milestoneFor(recovered);
+  // Badges earned but not yet celebrated.
+  List<int> get newBadges {
+    final seen = prefs['badges'] as List? ?? const [];
+    return [
+      for (final b in badges)
+        if (b <= recovered && !seen.contains(b)) b,
+    ];
+  }
+
+  Future<void> celebrated(Iterable<int> shown) => set(
+    'badges',
+    {...(prefs['badges'] as List? ?? const []).cast<int>(), ...shown}.toList(),
+  );
   int reached = 0;
 
   // Finished sessions keep only a count in memory, so read their decisions.
@@ -364,7 +401,38 @@ class Sift extends ChangeNotifier {
       sensitivities[prefs['sensitivity']] ?? sensitivities['balanced']!;
 
   Iterable<Round> get unfinished =>
-      rounds.where((r) => !r.done && upcoming(r).isNotEmpty);
+      rounds.where((r) => !r.done && (opening(r) || upcoming(r).isNotEmpty));
+  // Whether the item a session stopped at is still to be read from the gallery.
+  // A random session reaches all over it, so after a launch this can take a
+  // moment longer than the first photos do.
+  bool opening(Round r) {
+    if (!_filling || r.done) return false;
+    for (int i = r.cursor; i < r.keys.length; i++) {
+      if (states.containsKey(r.keys[i])) continue;
+      final m = byKey[r.keys[i]];
+      if (m == null) return true;
+      if (!isProtected(m)) return false;
+    }
+    return false;
+  }
+
+  // The session to continue: the one last opened, or else the newest.
+  Round? get current {
+    final open = unfinished;
+    return open.where((r) => r.id == prefs['session']).firstOrNull ??
+        open.firstOrNull;
+  }
+
+  void opened(Round r) {
+    if (prefs['session'] == r.id) return;
+    prefs['session'] = r.id;
+    db.insert('prefs', {
+      'name': 'session',
+      'value': '${r.id}',
+    }, conflictAlgorithm: ConflictAlgorithm.replace).ignore();
+    notifyListeners();
+  }
+
   Iterable<Media> upcoming(Round r) sync* {
     for (int i = r.cursor; i < r.keys.length; i++) {
       final m = byKey[r.keys[i]];
@@ -388,10 +456,11 @@ class Sift extends ChangeNotifier {
     final db = await (factory ?? databaseFactory).openDatabase(
       path ?? inMemoryDatabasePath,
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onUpgrade: (db, old, version) async {
           if (old < 2) await Catalog.create(db);
           if (old < 3) await _upgrade3(db);
+          if (old < 4) await _upgrade4(db);
         },
         onCreate: (db, _) async {
           await db.execute(
@@ -412,6 +481,7 @@ class Sift extends ChangeNotifier {
           );
           await Catalog.create(db);
           await _upgrade3(db);
+          await _upgrade4(db);
         },
       ),
     );
@@ -503,6 +573,7 @@ class Sift extends ChangeNotifier {
     _progress[images] = _progress[large] = _progress[memories] = 0;
     final now = DateTime.now();
     _cutoff = DateTime(now.year - 2, now.month, now.day);
+    _hidden = 0;
     videos = reviewed = totalBytes = videoBytes = unknownSizes = shielded = 0;
     _append(list);
     media = list;
@@ -558,7 +629,7 @@ class Sift extends ChangeNotifier {
     loading = true;
     _indexing = Completer<void>();
     _albumsDirty = true;
-    final progressive = media.isEmpty;
+    final progressive = _filling = media.isEmpty;
     final repaint = Stopwatch()..start();
     gallery.onPage = (page) {
       if (!progressive) return;
@@ -598,7 +669,7 @@ class Sift extends ChangeNotifier {
       albums = [];
     } finally {
       gallery.onPage = null;
-      loading = false;
+      loading = _filling = false;
       _indexing?.complete();
       _indexing = null;
       notifyListeners();
@@ -727,8 +798,11 @@ class Sift extends ChangeNotifier {
       if (round != null) {
         round.actions.add(row);
         round.elapsed = elapsed;
-        round.cursor =
-            round.keys.indexOf(row['media'] as String, round.cursor) + 1;
+        // Never past an item that is only missing because it has not loaded.
+        while (round.cursor < round.keys.length &&
+            states.containsKey(round.keys[round.cursor])) {
+          round.cursor++;
+        }
       }
     }
     notifyListeners();
@@ -750,7 +824,7 @@ class Sift extends ChangeNotifier {
     await batch.commit(noResult: true);
     if (row['addedStar'] == 1) favourites.remove(key);
     r.actions.removeLast();
-    r.cursor = r.keys.indexOf(key);
+    r.cursor = math.min(r.cursor, r.keys.indexOf(key));
     states.remove(key);
     if (byKey[key] != null) _progressFor(byKey[key]!, -1);
     reviews.remove(key);
@@ -860,7 +934,10 @@ class Sift extends ChangeNotifier {
     ]) {
       batch.delete(table);
     }
-    batch.delete('prefs', where: 'name=?', whereArgs: ['milestone']);
+    const earned = ['milestone', 'badges', 'session'];
+    for (final name in earned) {
+      batch.delete('prefs', where: 'name=?', whereArgs: [name]);
+    }
     await batch.commit(noResult: true);
     favourites.clear();
     rounds.clear();
@@ -868,7 +945,7 @@ class Sift extends ChangeNotifier {
     reviews.clear();
     activity.clear();
     _index(media);
-    prefs.remove('milestone');
+    earned.forEach(prefs.remove);
     recovered = deleted = photos = reached = 0;
     notifyListeners();
   }

@@ -56,10 +56,11 @@ class Media {
   late final bool screenshot =
       !video &&
       ((Platform.isIOS && asset.subtype & 4 != 0) ||
-          RegExp(
-            r'screen[ _-]?(shot|capture)',
-            caseSensitive: false,
-          ).hasMatch('$title ${asset.relativePath}'));
+          _capture.hasMatch('$title ${asset.relativePath}'));
+  static final _capture = RegExp(
+    r'screen[ _-]?(shot|capture)',
+    caseSensitive: false,
+  );
   Future<bool> local({bool original = false}) async =>
       !Platform.isIOS || await asset.isLocallyAvailable(isOrigin: original);
   Future<Uint8List?> thumbnail(int side) async {

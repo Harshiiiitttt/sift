@@ -12,6 +12,7 @@ import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
 import 'package:sift/session.dart';
 import 'package:sift/deck.dart';
+import 'package:sift/design.dart';
 
 final binding = WidgetsFlutterBinding.ensureInitialized();
 final frames = <ui.FrameTiming>[];
@@ -68,6 +69,38 @@ Future<void> gesture(Offset p, {bool drag = false}) async {
   binding.handlePointerEvent(
     PointerUpEvent(pointer: id, position: p, timeStamp: watch.elapsed),
   );
+}
+
+// Taps through what Home offers, slowly and then quicker than it can settle.
+Future<void> switching() async {
+  final bar = find((w) => w is SlideSwitch);
+  if (bar == null) return mark('home-switch-missing');
+  final labels = (bar.widget as SlideSwitch).labels;
+  mark('home-switch-${labels.join("/").replaceAll(" ", "_")}');
+  for (final (name, pause) in [('settled', 900), ('rapid', 110)]) {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    frames.clear();
+    final times = <int>[];
+    for (int i = 1; i <= 12; i++) {
+      final box =
+          find((w) => w is SlideSwitch)!.findRenderObject()! as RenderBox;
+      final t = Stopwatch()..start();
+      await gesture(
+        box.localToGlobal(
+          Offset(
+            box.size.width * (i % labels.length + .5) / labels.length,
+            box.size.height / 2,
+          ),
+        ),
+      );
+      await binding.endOfFrame;
+      times.add(t.elapsedMicroseconds);
+      await Future<void>.delayed(Duration(milliseconds: pause));
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    debugPrint('SIFT_PERF home-switch-$name first-frame=${times.join(",")}');
+    report('home-switch-$name');
+  }
 }
 
 void report(String name) {
@@ -164,13 +197,12 @@ Future<void> main() async {
   await waitFor(() => !s.loading);
   mark('indexed-${s.media.length}');
   await Future<void>.delayed(const Duration(seconds: 5));
+  await switching();
   int home = 0, library = 0;
-  for (final i in [1, 2, 3, 0, 1, 2, 3, 0]) {
+  for (final i in [1, 2, 0, 2, 1, 0]) {
     final bar = find((w) => w is SiftNav)!;
     final box = bar.findRenderObject()! as RenderBox;
-    final p = box.localToGlobal(
-      Offset(22 + (box.size.width - 44) * (i + .5) / 4, 32),
-    );
+    final p = box.localToGlobal(Offset(box.size.width / 2 + (i - 1) * 94, 32));
     final t = Stopwatch()..start();
     await gesture(p);
     await waitFor(() => find((w) => w is SiftNav && w.index == i) != null);

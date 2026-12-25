@@ -74,6 +74,8 @@ class Shelf extends Gallery {
   };
 }
 
+const tick = 'HapticFeedbackType.selectionClick';
+
 void main() {
   final haptics = <String>[];
   setUpAll(() async {
@@ -178,38 +180,41 @@ void main() {
       .motion;
   Finder navTab(int index) => find.byKey(ValueKey('tab-$index'));
 
-  testWidgets('rapid taps redirect from the visible position and tick once', (
-    tester,
-  ) async {
-    await launch(tester);
-    for (final target in [3, 1, 2]) {
-      final before = pill(tester);
-      final indicator = find.byKey(const ValueKey('pill'));
-      final width = tester.getSize(indicator).width;
-      final goal = tester.getCenter(navTab(target)).dx;
-      await tester.tap(navTab(target));
-      await tester.pump();
-      await tester.pump();
-      expect(pill(tester), closeTo(before, .01));
-      expect(tester.getSize(indicator).width, closeTo(width, .01));
-      await tester.pump(const Duration(milliseconds: 90));
-      expect(
-        pill(tester),
-        inExclusiveRange(
-          before < goal ? before : goal,
-          before < goal ? goal : before,
-        ),
-      );
-      expect(haptics, isEmpty);
-    }
-    await tester.pumpAndSettle();
-    expect(tab(tester), 2);
-    expect(pill(tester), closeTo(tester.getCenter(navTab(2)).dx, .01));
-    await tester.tap(navTab(2));
-    await tester.pumpAndSettle();
-    expect(haptics, ['HapticFeedbackType.selectionClick']);
-    await close(tester);
-  });
+  testWidgets(
+    'rapid taps redirect from the visible position and tick at once',
+    (tester) async {
+      await launch(tester);
+      int ticks = 0;
+      for (final target in [2, 1, 2]) {
+        final before = pill(tester);
+        final indicator = find.byKey(const ValueKey('pill'));
+        final width = tester.getSize(indicator).width;
+        final goal = tester.getCenter(navTab(target)).dx;
+        await tester.tap(navTab(target));
+        await tester.pump();
+        await tester.pump();
+        expect(pill(tester), closeTo(before, .01));
+        expect(tester.getSize(indicator).width, closeTo(width, .01));
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(
+          pill(tester),
+          inExclusiveRange(
+            before < goal ? before : goal,
+            before < goal ? goal : before,
+          ),
+        );
+        // Each accepted change ticks at once, long before the pill arrives.
+        expect(haptics, List.filled(++ticks, tick));
+      }
+      await tester.pumpAndSettle();
+      expect(tab(tester), 2);
+      expect(pill(tester), closeTo(tester.getCenter(navTab(2)).dx, .01));
+      await tester.tap(navTab(2));
+      await tester.pumpAndSettle();
+      expect(haptics, List.filled(3, tick));
+      await close(tester);
+    },
+  );
 
   testWidgets('a tap takes over a held swipe without a stale release', (
     tester,
@@ -221,7 +226,7 @@ void main() {
     await tester.pump();
     final before = pill(tester);
     expect(motion(tester).dragging, isTrue);
-    await tester.tap(navTab(3));
+    await tester.tap(navTab(2));
     await tester.pump();
     await tester.pump();
     expect(pill(tester), closeTo(before, .01));
@@ -229,8 +234,8 @@ void main() {
     expect(pill(tester), greaterThan(before));
     await hand.up();
     await tester.pumpAndSettle();
-    expect(tab(tester), 3);
-    expect(pill(tester), closeTo(tester.getCenter(navTab(3)).dx, .01));
+    expect(tab(tester), 2);
+    expect(pill(tester), closeTo(tester.getCenter(navTab(2)).dx, .01));
     expect(haptics, ['HapticFeedbackType.selectionClick']);
     await close(tester);
   });
@@ -267,7 +272,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       inSync();
       expect(pill(tester), greaterThan(returning));
-      expect(haptics, isEmpty);
+      expect(haptics, [tick]);
       await tester.pumpAndSettle();
       expect(tab(tester), 1);
       expect(haptics, ['HapticFeedbackType.selectionClick']);
@@ -311,7 +316,7 @@ void main() {
     tester,
   ) async {
     await launch(tester);
-    for (final target in [1, 0, 3, 1, 2, 0]) {
+    for (final target in [1, 0, 2, 1, 2, 0]) {
       final goal = tester.getCenter(navTab(target)).dx;
       final frames = [pill(tester)];
       await tester.tap(navTab(target));
@@ -334,7 +339,7 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('a sideways drag moves between Home and Clean', (tester) async {
+  testWidgets('a sideways drag moves between the tabs', (tester) async {
     await launch(tester);
     final home = pill(tester);
     expect(find.byType(CleanPage), findsNothing);
@@ -361,7 +366,7 @@ void main() {
     expect(pill(tester), closeTo(home, .5));
     expect(find.byType(CleanPage), findsNothing);
 
-    // Crossing the midpoint is still reversible until the tab settles.
+    // Crossing the midpoint is still reversible until the finger lifts.
     hand = await tester.startGesture(const Offset(350, 420));
     for (int i = 0; i < 13; i++) {
       await hand.moveBy(const Offset(-20, 0));
@@ -370,8 +375,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(haptics, isEmpty);
     await hand.up();
+    // Letting go is what decides it.
+    expect(haptics, [tick]);
     await tester.pumpAndSettle();
-    expect(haptics, ['HapticFeedbackType.selectionClick']);
     expect(tab(tester), 1);
     expect(haptics.length, 1);
     expect(tester.getRect(find.byType(CleanPage)).left, 0);
@@ -379,10 +385,16 @@ void main() {
     expect(motion(tester).dragging, isFalse);
     expect(motion(tester).position.isAnimating, isFalse);
 
-    // Further left is nowhere. A flick right is the way back.
-    await tester.fling(find.byType(CleanPage), const Offset(-200, 0), 1200);
+    // Library is further left, and nothing is beyond it.
+    for (int i = 0; i < 2; i++) {
+      await tester.fling(find.byType(TabPages), const Offset(-200, 0), 1200);
+      await work(tester);
+      expect(tab(tester), 2);
+    }
+    await tester.fling(find.byType(TabPages), const Offset(200, 0), 1200);
     await tester.pumpAndSettle();
     expect(tab(tester), 1);
+    // A flick right is the way back.
     await tester.fling(find.byType(CleanPage), const Offset(120, 0), 1200);
     await tester.pumpAndSettle();
     expect(tab(tester), 0);
@@ -397,12 +409,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(HomePage), findsNothing);
     expect(haptics.length, 1);
-    // Library keeps its sideways drags to itself.
-    await tester.tap(find.text('Library'));
-    await work(tester);
-    await tester.fling(find.byType(TabPages), const Offset(200, 0), 1200);
-    await tester.pumpAndSettle();
-    expect(tab(tester), 2);
     expect(tester.takeException(), isNull);
     await close(tester);
   });
@@ -416,7 +422,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byType(CleanPage)).left, 0);
       expect(find.byType(HomePage), findsNothing);
-      await tester.tap(find.text('Settings'));
+      await tester.tap(find.text('Library'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Home'));
       await tester.pumpAndSettle();

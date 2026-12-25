@@ -324,7 +324,16 @@ void main() {
       }
       expect(find.text('1 of 50 reviewed · 49 left'), findsOneWidget);
       final hero = labelled('Resume session, Recent');
-      final cards = find.descendant(of: hero, matching: find.byType(MediaTile));
+      // The other tabs' hands are kept ready, out of sight.
+      final cards = find.descendant(
+        of: find.descendant(
+          of: hero,
+          matching: find.byWidgetPredicate(
+            (w) => '${w.key}'.startsWith("[<'now-"),
+          ),
+        ),
+        matching: find.byType(MediaTile),
+      );
       expect(cards, findsNWidgets(3));
       // The outer two show equally on both sides of the front one.
       Rect extent(int i) {
@@ -335,9 +344,9 @@ void main() {
         );
       }
 
-      final front = extent(2);
+      final front = extent(0);
       expect(front.center.dx, closeTo(195, .1));
-      final (left, right) = (extent(0), extent(1));
+      final (left, right) = (extent(1), extent(2));
       expect(left.left, lessThan(front.left - 25));
       expect(right.right, greaterThan(front.right + 25));
       expect(tester.takeException(), isNull);

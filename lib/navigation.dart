@@ -1,5 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'design.dart';
 
 // True while photos are being picked in the library, whose own actions then take
@@ -15,13 +18,15 @@ double navHeight(BuildContext context) =>
 
 // The floating capsule shared by the tabs and the library's actions.
 class NavCapsule extends StatelessWidget {
-  const NavCapsule({super.key, required this.child});
+  const NavCapsule({super.key, required this.child, this.width = 440});
   final Widget child;
+  // As wide as it gets, on screens with the room.
+  final double width;
   @override
   Widget build(BuildContext context) {
     final colors = context.ink;
     return Container(
-      constraints: const BoxConstraints(maxWidth: 440),
+      constraints: BoxConstraints(maxWidth: width),
       height: navHeight(context),
       padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
@@ -44,26 +49,30 @@ class NavCapsule extends StatelessWidget {
   }
 }
 
-// One continuous position in tab units. Both the pages and the pill read it.
-// Only a completed journey changes the last settled tab.
+// One continuous position in tab units, read by both the pages and the pill.
+//
+// The pages lie side by side on a strip, normally in tab order. A tap that
+// skips a tab lays just the two ends next to each other, so the one between
+// never comes into view, while the pill still travels past it.
 class TabMotion {
-  TabMotion(TickerProvider vsync, int index, {this.onChanged})
+  TabMotion(TickerProvider vsync, int index)
     : position = AnimationController(
         vsync: vsync,
-        upperBound: 3,
+        upperBound: _natural.length - 1,
         value: index.toDouble(),
       ),
       from = index.toDouble(),
-      target = index,
-      _settled = index;
+      target = index;
 
+  static const _natural = [0, 1, 2];
   final AnimationController position;
-  final VoidCallback? onChanged;
   double from;
-  int target, _settled;
+  // The tab last chosen, which the pill is on or on its way to.
+  int target;
   bool dragging = false;
-  bool paired = false;
   double _stretchPhase = 0;
+  List<int> _strip = _natural;
+  double _viewFrom = 0, _viewTo = 0, _held = 0;
 
   double get progress {
     if (!position.isAnimating || from == target) return 1;
@@ -73,32 +82,122 @@ class TabMotion {
   double get stretch =>
       math.sin(_stretchPhase + (math.pi - _stretchPhase) * progress);
 
-  void glide(int index, {required bool still}) {
+  // Where on the strip the screen is.
+  double get _view => identical(_strip, _natural)
+      ? position.value
+      : dragging
+      ? (position.value - _strip.first) / (_strip.last - _strip.first)
+      : _viewFrom + (_viewTo - _viewFrom) * progress;
+
+  // How many widths a page is from the middle, or null when it takes no part.
+  double? offsetOf(int tab) {
+    final slot = _strip.indexOf(tab);
+    return slot < 0 ? null : slot - _view;
+  }
+
+  // Moves on from wherever everything is now. A [velocity] in tabs a second,
+  // left by a finger, carries over into the movement.
+  void glide(int index, {required bool still, double velocity = 0}) {
     // Redirect without snapping a stretched pill back to its resting width.
-    _stretchPhase = math.asin(stretch);
-    from = position.value;
-    paired = target < 2 && index < 2 && from <= 1;
+    _stretchPhase = math.asin(stretch.clamp(0.0, 1.0));
+    final x = position.value;
+    final here = x.round();
+    var view = _view;
+    if (identical(_strip, _natural) &&
+        (x - here).abs() < .001 &&
+        (index - here).abs() > 1) {
+      _strip = here < index ? [here, index] : [index, here];
+      view = here < index ? 0 : 1;
+    } else if (!_strip.contains(index)) {
+      // The skipped tab was chosen on the way past. It joins at the side the
+      // pill is heading for, because its own place is no longer there.
+      if (index > x) {
+        _strip = [..._strip, index];
+      } else {
+        _strip = [index, ..._strip];
+        view++;
+      }
+    }
+    _viewFrom = view;
+    _viewTo = _strip.indexOf(index).toDouble();
+    from = x;
     dragging = false;
     target = index;
-    // animateTo cancels the previous ticker future, including its completion.
-    position
-        .animateTo(
-          index.toDouble(),
-          duration: still ? Duration.zero : const Duration(milliseconds: 350),
-          curve: Curves.easeOutCubic,
-        )
-        .then((_) {
-          if (_settled == index || dragging || target != index) return;
-          _settled = index;
-          onChanged?.call();
-        });
+    // Cancels the previous ticker future, including its completion.
+    final run = velocity == 0 || still
+        ? position.animateTo(
+            index.toDouble(),
+            duration: still ? Duration.zero : Motion.tab,
+            curve: Curves.easeOutCubic,
+          )
+        : position.animateWith(_Settle(x, index.toDouble(), velocity));
+    run.then((_) {
+      if (!dragging && target == index) _strip = _natural;
+    });
   }
+
+  // Hands the pages to a finger, unless they are between places on the strip
+  // that do not follow the order of the tabs.
+  bool grab() {
+    for (int i = 1; i < _strip.length; i++) {
+      if (_strip[i] < _strip[i - 1]) return false;
+    }
+    _held = _view;
+    position.stop();
+    return dragging = true;
+  }
+
+  double _tabAt(double slot) {
+    final i = slot.floor().clamp(0, _strip.length - 2);
+    return _strip[i] + (_strip[i + 1] - _strip[i]) * (slot - i);
+  }
+
+  void pull(double widths, {required bool still}) {
+    _held = (_held + widths).clamp(0.0, _strip.length - 1.0);
+    if (!still) position.value = _tabAt(_held);
+  }
+
+  // The tab to land on for a finger lifted at [velocity] widths a second.
+  int landing(double velocity) =>
+      _strip[velocity.abs() > .9
+          ? (velocity > 0 ? _held.ceil() : _held.floor())
+          : _held.round()];
+  // The same velocity in tabs, which are further apart when one is skipped.
+  double paced(double velocity) =>
+      velocity * (_strip.last - _strip.first) / (_strip.length - 1);
 
   void dispose() => position.dispose();
 }
 
-// Only Home and Clean share a horizontal gesture. Library and Settings
-// retain their own gestures and enter with a short lateral fade.
+// A spring with no bounce, which stops where it first arrives.
+class _Settle extends Simulation {
+  _Settle(this.from, this.to, double velocity)
+    : spring = SpringSimulation(
+        SpringDescription.withDampingRatio(mass: 1, stiffness: 420),
+        from,
+        to,
+        velocity,
+        tolerance: const Tolerance(distance: .0005, velocity: .01),
+      );
+  final double from, to;
+  final SpringSimulation spring;
+  @override
+  double x(double time) {
+    if (spring.isDone(time)) return to;
+    final x = spring.x(time);
+    return from < to ? math.min(x, to) : math.max(x, to);
+  }
+
+  @override
+  double dx(double time) => isDone(time) ? 0 : spring.dx(time);
+  @override
+  bool isDone(double time) => x(time) == to;
+}
+
+typedef TabSelect = void Function(int index, {double velocity});
+
+// The tabs, side by side. They follow a finger sideways, and gestures inside a
+// page that claim the same finger go first.
 class TabPages extends StatefulWidget {
   const TabPages({
     super.key,
@@ -109,7 +208,7 @@ class TabPages extends StatefulWidget {
   });
   final int index;
   final TabMotion motion;
-  final ValueChanged<int> select;
+  final TabSelect select;
   final List<Widget> children;
   @override
   State<TabPages> createState() => _TabPagesState();
@@ -117,78 +216,79 @@ class TabPages extends StatefulWidget {
 
 class _TabPagesState extends State<TabPages> {
   TabMotion get motion => widget.motion;
-  double travel = 0;
+  final fingers = <int>{};
+  // A pinch keeps the pages still until every finger has lifted.
+  bool pinched = false;
+
+  void down(PointerDownEvent e) {
+    fingers.add(e.pointer);
+    if (fingers.length < 2) return;
+    pinched = true;
+    end();
+  }
+
+  void up(PointerEvent e) {
+    fingers.remove(e.pointer);
+    if (fingers.isEmpty) pinched = false;
+  }
 
   void start(DragStartDetails _) {
-    if (motion.position.value > 1) return;
-    motion.position.stop();
-    motion.dragging = true;
-    motion.paired = true;
-    travel = motion.position.value;
+    // Photos being picked stay with their own tab, whose bar is hidden.
+    if (!pinched && !selecting.value) motion.grab();
   }
 
   void drag(DragUpdateDetails details) {
     if (!motion.dragging) return;
-    travel = (travel - details.delta.dx / context.size!.width).clamp(0.0, 1.0);
-    if (!context.still) motion.position.value = travel;
+    motion.pull(-details.delta.dx / context.size!.width, still: context.still);
   }
 
   void end([DragEndDetails? details]) {
     if (!motion.dragging) return;
-    motion.dragging = false;
-    final velocity = -(details?.primaryVelocity ?? 0) / context.size!.width;
-    final destination = details == null
-        ? widget.index
-        : velocity.abs() > .9
-        ? (velocity > 0 ? 1 : 0)
-        : travel.round();
-    if (destination == widget.index) {
-      motion.glide(destination, still: context.still);
+    final speed = -(details?.primaryVelocity ?? 0) / context.size!.width;
+    final to = details == null ? motion.target : motion.landing(speed);
+    final velocity = motion.paced(speed);
+    if (to == motion.target) {
+      motion.glide(to, still: context.still, velocity: velocity);
     } else {
-      widget.select(destination);
+      widget.select(to, velocity: velocity);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final beside = widget.index < 2;
     // An accepted drag recognizer can report an OS cancellation as a normal
     // end with zero velocity. Handle the raw event before it reaches the arena.
     return Listener(
-      onPointerCancel: (_) => end(),
+      onPointerDown: down,
+      onPointerUp: up,
+      onPointerCancel: (e) {
+        up(e);
+        end();
+      },
       child: GestureDetector(
-        onHorizontalDragStart: beside ? start : null,
-        onHorizontalDragUpdate: beside ? drag : null,
-        onHorizontalDragEnd: beside ? end : null,
-        onHorizontalDragCancel: beside ? end : null,
+        onHorizontalDragStart: start,
+        onHorizontalDragUpdate: drag,
+        onHorizontalDragEnd: end,
+        onHorizontalDragCancel: end,
         excludeFromSemantics: true,
         child: AnimatedBuilder(
           animation: motion.position,
-          builder: (context, _) {
-            final sideBySide =
-                beside &&
-                motion.paired &&
-                motion.position.value != widget.index;
-            final arrival = sideBySide ? 1.0 : motion.progress;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                for (final (i, page) in widget.children.indexed)
-                  _page(i, page, sideBySide, arrival),
-              ],
-            );
-          },
+          builder: (context, _) => Stack(
+            fit: StackFit.expand,
+            children: [
+              for (final (i, page) in widget.children.indexed) _page(i, page),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _page(int i, Widget page, bool sideBySide, double arrival) {
+  Widget _page(int i, Widget page) {
     final active = i == widget.index;
-    final shown = active || sideBySide && i < 2;
-    final dx = sideBySide
-        ? i - motion.position.value
-        : (motion.target - motion.from).sign * .04 * (1 - arrival);
+    final offset = context.still ? null : motion.offsetOf(i);
+    // The next page is laid out as soon as it is chosen, just out of view.
+    final shown = active || offset != null && offset.abs() < .999;
     return Offstage(
       offstage: !shown,
       child: TickerMode(
@@ -196,11 +296,8 @@ class _TabPagesState extends State<TabPages> {
         child: IgnorePointer(
           ignoring: !active,
           child: FractionalTranslation(
-            translation: Offset(dx, 0),
-            child: Opacity(
-              opacity: arrival,
-              child: RepaintBoundary(child: page),
-            ),
+            translation: Offset(shown ? offset ?? 0 : 0, 0),
+            child: RepaintBoundary(child: page),
           ),
         ),
       ),
@@ -223,7 +320,8 @@ class SiftNav extends StatefulWidget {
 }
 
 class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
-  static const tabs = ['Home', 'Clean', 'Library', 'Settings'];
+  static const tabs = ['Home', 'Clean', 'Library'];
+  static const _slot = 94.0;
   // Isolated previews of the bar have no shell to own its motion.
   TabMotion? local;
   TabMotion get tabsMotion =>
@@ -263,9 +361,10 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
       child: Center(
         heightFactor: 1,
         child: NavCapsule(
+          width: _slot * tabs.length + 12,
           child: LayoutBuilder(
             builder: (context, box) {
-              final slot = box.maxWidth / 4;
+              final slot = box.maxWidth / tabs.length;
               return AnimatedBuilder(
                 animation: Listenable.merge([tabsMotion.position, iconMotion]),
                 builder: (context, _) {
@@ -273,7 +372,7 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                   final x = tabsMotion.position.value;
                   final stretch = tabsMotion.stretch;
                   // Stretch around the true center, even near the rail ends.
-                  final room = 2 * math.min(x, 3 - x);
+                  final room = 2 * math.min(x, tabs.length - 1 - x);
                   final width = math.min(.98 + .28 * stretch, 1 + room);
                   Widget pill(
                     String id,
@@ -329,7 +428,7 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
-                      for (int i = 0; i < 4; i++)
+                      for (int i = 0; i < tabs.length; i++)
                         Positioned(
                           key: ValueKey('tab-$i'),
                           left: i * slot,
@@ -412,9 +511,64 @@ class _SiftNavState extends State<SiftNav> with TickerProviderStateMixin {
   }
 }
 
+// The way into Settings from a page's top bar. The gear turns as it is tapped.
+class SettingsButton extends StatefulWidget {
+  const SettingsButton({super.key, required this.haptics});
+  final bool haptics;
+  @override
+  State<SettingsButton> createState() => _SettingsButtonState();
+}
+
+class _SettingsButtonState extends State<SettingsButton>
+    with SingleTickerProviderStateMixin {
+  late final turn = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 620),
+    value: 1,
+  );
+  bool open = false;
+
+  Future<void> tap() async {
+    // A second quick tap must not open it twice.
+    if (open) return;
+    open = true;
+    if (widget.haptics) HapticFeedback.selectionClick();
+    if (!context.still) turn.forward(from: 0);
+    await context.push('/settings');
+    open = false;
+  }
+
+  @override
+  void dispose() {
+    turn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RoundButton(
+    quiet: true,
+    tooltip: 'Settings',
+    onPressed: tap,
+    icon: RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: turn,
+        builder: (context, _) {
+          final theme = IconTheme.of(context);
+          return CustomPaint(
+            size: Size.square(theme.size!),
+            painter: _TabGlyph(_TabGlyph.gear, theme.color!, 0, turn.value),
+          );
+        },
+      ),
+    ),
+  );
+}
+
 class _TabGlyph extends CustomPainter {
   const _TabGlyph(this.index, this.color, this.fill, this.anim);
 
+  // Drawn in the top bars rather than for a tab.
+  static const gear = 3;
   final int index;
   final Color color;
   // 0 is the idle outline and 1 the solid active shape.
@@ -582,7 +736,7 @@ class _TabGlyph extends CustomPainter {
           sy: 1 + .08 * lift,
         );
         shape(_library(.8, left, right), _library(0, left, right), 2.1);
-      case 3:
+      case gear:
         if (moving) {
           final scale = anim < .2
               ? _mix(1, .86, anim / .2)

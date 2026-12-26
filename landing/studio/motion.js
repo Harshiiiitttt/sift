@@ -14,6 +14,14 @@ function setLater(el,name,value){
  known[name]=value
  pending.push(()=>el.style.setProperty(name,value))
 }
+// The same memory for values that follow the scroll: a repeated one never dirties the page.
+function setNow(el,name,value){
+ let known=written.get(el)
+ if(!known)written.set(el,known={})
+ if(known[name]===value)return
+ known[name]=value
+ el.style.setProperty(name,value)
+}
 function writeAll(){
  for(const write of pending)write()
  pending.length=0
@@ -84,6 +92,20 @@ all('.get').forEach(control=>{
  })
 })
 
+/* ---------- Counting presses ---------- */
+// Adds one to today's count for that button. Nothing about the visitor is sent, no cookie
+// is set, and a browser that asks not to be tracked is left out.
+{
+ const to=$('meta[name=sift-telemetry]')?.content
+ const places=[['footer','footer'],['header','header']]
+ if(to&&!navigator.globalPrivacyControl&&navigator.doNotTrack!=='1')all('.get').forEach(control=>{
+  const placement=places.find(([tag])=>control.closest(tag))?.[1]||'hero'
+  control.addEventListener('click',()=>{
+    try{navigator.sendBeacon(to+'/v1/click',JSON.stringify({placement}))}catch{}
+  })
+ })
+}
+
 /* ---------- Theme ---------- */
 const favicon=$('link[rel=icon]')
 function syncTheme(){
@@ -117,7 +139,7 @@ matchMedia('(prefers-color-scheme:light)').addEventListener('change',e=>{
 })
 
 /* ---------- Navigation ---------- */
-const ending=$('.ending'),fan=$('.fan')
+const ending=$('.ending'),reel=$('.reel'),fan=$('.fan')
 const header=$('header'),navigation=$('#nav'),menuButton=$('#menu'),footer=$('footer'),main=$('main')
 const links=all('#nav a'),sections=links.map(link=>$(link.hash))
 const brackets=all('.bracket')
@@ -321,7 +343,7 @@ document.addEventListener('pointerdown',e=>{
 document.addEventListener('focusin',e=>{
  if(navOpen&&!header.contains(e.target))menu(false)
  // Footer controls arrive last, so keyboard focus goes straight to the finished composition.
- if(!footer.classList.contains('tall')&&footer.contains(e.target)&&e.target.matches(':focus-visible')&&scrollY<limit-2)
+ if(!reduced.matches&&footer.contains(e.target)&&e.target.matches(':focus-visible')&&scrollY<limit-2)
    scrollTo(0,root.scrollHeight)
 })
 document.addEventListener('keydown',e=>{
@@ -609,7 +631,7 @@ const cover=(from,to)=>(box,vh)=>{
 }
 const scene=(box,vh)=>[box.top-vh*.25,box.top+box.height-vh]
 const contain=(from,to)=>(box,vh)=>{
- const span=box.height-vh
+ const span=box.height-vh-(box.spill||0)
  return [box.top+span*from,box.top+span*to]
 }
 // The three photographs that leave the film; loadFilm() places them for the screen in use.
@@ -620,7 +642,7 @@ const leaves=[5,8,7].map(id=>{
  return el
 })
 const tracks=[
- ['.sheet-lines,.hero-type,.prints .pic,.how-panel',null,opening(0,1.08)],
+ ['.sheet-lines,.hero-type,.prints .pic,.how-rise',null,opening(0,1.08)],
  ['.story,.card,.swing,.stamp,.edge,.say,.say h3','.ways',scene],
  ...all('.scrap').map(el=>[el,'#scraps',contain(el.dataset.o/100,el.dataset.o/100+.18)]),
  ...all('.scrap').map(el=>[el.firstElementChild,'#scraps',contain(el.dataset.a/100,el.dataset.a/100+.11)]),
@@ -632,7 +654,7 @@ const tracks=[
  ['.spread','#pair',cover(.12,.46)],
  ['.shot-drift','#privacy',cover(0,.6)],
  ['.reel-in','footer',(box,vh)=>[box.top-vh,box.top]],
- ['.film','footer',(box,vh)=>[box.top-vh,box.top+(box.height-vh)*.38]],
+ ['.film','footer',(box,vh)=>[box.top-vh,box.top+(box.height-vh-box.spill)*.38]],
  ['.reel,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row','footer',contain(0,1)],
  ...all('.mini .pic').map(el=>[el,el.parentElement,cover(.1,.55)])
 ].map(([els,track,range])=>({els:typeof els==='string'?all(els):[els],track:typeof track==='string'?$(track):track,range}))
@@ -648,17 +670,9 @@ function bendRuler(y){
  const x=clamp(y/limit)*rulerWidth,first=Math.round(x/12)-3
  nearby.forEach((el,i)=>{
    const at=(first+i)*12,near=Math.max(0,1-Math.abs(at-x)/42)**2
-   el.style.opacity=at<0||at>rulerWidth?0:.25+.75*near
-   el.style.transform='translateX('+at+'px) scaleY('+(1+near)+')'
+   setNow(el,'opacity',at<0||at>rulerWidth?0:(.25+.75*near).toFixed(2))
+   setNow(el,'transform','translateX('+at+'px) scaleY('+(1+near).toFixed(2)+')')
  })
-}
-// Children only, so the pinned height itself never counts.
-function codaHeight(coda){
- const style=getComputedStyle(coda)
- return [...coda.children].filter(el=>getComputedStyle(el).position!=='absolute').reduce((sum,el)=>{
-   const s=getComputedStyle(el),fixed=v=>v==='auto'?0:parseFloat(v)||0
-   return sum+el.offsetHeight+(el.matches('.finale,.foot-nav')?0:fixed(s.marginTop))+fixed(s.marginBottom)
- },parseFloat(style.paddingTop)+parseFloat(style.paddingBottom))
 }
 // The three closing prints come out of the film's visible left edge, its middle and its right
 // edge. Which frames those are depends on the screen, so the strip is loaded to match, with a
@@ -682,30 +696,24 @@ function placePrints(){
  loadFilm()
  const stageTop=el=>{let y=0;for(;el&&el!==ending;el=el.offsetParent)y+=el.offsetTop;return y}
  const frame=reelFrames[0]
- setLater(fan,'--dy',ending.offsetHeight/2-(stageTop(fan)+fan.offsetHeight/2)+'px')
+ setLater(fan,'--dy',reel.offsetHeight/2-(stageTop(fan)+fan.offsetHeight/2)+'px')
  setLater(fan,'--fs',frame.offsetWidth/fan.offsetWidth)
 }
-let settling=false,slim=false,showStrays=false,filmPinned=false
+let settling=false,slim=false,showStrays=false
 const strays=all('.strays .pic')
 const rulerMarks=sections.map(()=>ticks.appendChild(document.createElement('i')))
-// The footer finishes at the actual scroll limit. A toolbar change only needs
-// this arithmetic, never a new layout of the cards, text or pinned stages.
-let pageHeight=0,endBox,windowHeight=0
+// A toolbar only changes how far the page can scroll. Every scene, the footer
+// included, is measured against the smallest viewport and never notices.
+let pageHeight=0,windowHeight=0
 function measureEnd(height){
  windowHeight=height
  limit=Math.max(1,pageHeight-height)
- arrivedAt=endBox.top+(endBox.height-height)*.84
- for(const t of endTracks)[t.start,t.end]=t.range(endBox,height)
  if(rulerWidth)tops.forEach((top,i)=>setLater(rulerMarks[i],'left',clamp((top-headerHeight)/limit)*100+'%'))
 }
 function measure(){
  sceneHeight=viewport.getBoundingClientRect().height||innerHeight
  headerHeight=header.offsetHeight
  showStrays=!!strays[0].offsetWidth
- // The ending is pinned only when the whole closing composition fits under the header.
- const coda=$('.coda')
- filmPinned=matchMedia('(min-height:620px)').matches&&codaHeight(coda)<=sceneHeight-headerHeight+1
- footer.classList.toggle('tall',!filmPinned)
  placePrints()
  rulerWidth=ticks.offsetWidth
  pageHeight=root.scrollHeight
@@ -714,7 +722,11 @@ function measure(){
    const {top,height}=el.getBoundingClientRect()
    return {top:top+scrollY,height}
  }
- endBox=boxOf(footer)
+ // What the closing composition needs beyond the visible stage; it scrolls on after the scene.
+ const endBox={...boxOf(footer),spill:Math.max(0,ending.offsetHeight-(sceneHeight-headerHeight))}
+ setLater(footer,'--spill',endBox.spill+'px')
+ arrivedAt=endBox.top+(endBox.height-sceneHeight-endBox.spill)*.84
+ for(const t of endTracks)[t.start,t.end]=t.range(endBox,sceneHeight)
  measureEnd(innerHeight)
  if(!native){
    const boxes=new Map()
@@ -773,7 +785,7 @@ function tick(now){
  else if(windowHeight!==innerHeight){measureEnd(innerHeight);writeAll()}
  if(dirty){dirty=false;update(y)}
  const {start,end}=tracks.film
- const inFilm=filmPinned&&!reduced.matches&&y>start&&y<end
+ const inFilm=!reduced.matches&&y>start&&y<end
  const inHero=showStrays&&!reduced.matches&&y<sceneHeight*1.4
  if(inFilm||slip){
    // Give up the extra travel before the three prints leave their frames.

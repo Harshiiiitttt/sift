@@ -15,8 +15,14 @@ final selecting = ValueNotifier<bool>(false);
 // whether there was anything to undo.
 final backSteps = <int, bool Function()>{};
 
-// What scrolls in each tab, by tab index. A tab always opens at its top.
+// What scrolls in each tab, by tab index. A tab opens at its top, except for
+// the library, which stays at the photos it was left at.
 final tabTops = <int, Set<ScrollController>>{};
+const libraryTab = 2;
+Iterable<ScrollController> restartingTabs({int? except}) => [
+  for (final MapEntry(key: tab, value: lists) in tabTops.entries)
+    if (tab != libraryTab && tab != except) ...lists,
+];
 
 // Takes lists back to their top, at once or in one smooth movement.
 void toTop(Iterable<ScrollController> lists, {bool smooth = false}) {
@@ -82,7 +88,7 @@ class FromTop extends NavigatorObserver {
       final list = inside == null || !inside.mounted
           ? null
           : PrimaryScrollController.maybeOf(inside);
-      toTop([?list, for (final lists in tabTops.values) ...lists]);
+      toTop([?list, ...restartingTabs()]);
     }
 
     // Pages the router takes away go while others are being built.

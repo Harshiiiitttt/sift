@@ -7,6 +7,7 @@ import 'package:sift/design.dart';
 import 'package:sift/icons.dart';
 import 'package:sift/library.dart';
 import 'package:sift/media.dart';
+import 'package:sift/navigation.dart';
 import 'package:sift/review.dart';
 import 'package:sift/session.dart';
 import 'package:sift/settings.dart';
@@ -326,11 +327,7 @@ void main() {
       await launchApp(tester, gallery.items, gallery: gallery);
       final loads = gallery.loads;
       final state = <Type, Element>{};
-      for (final (tab, page) in const [
-        (0, HomePage),
-        (1, CleanPage),
-        (2, LibraryPage),
-      ]) {
+      for (final (tab, page) in const [(0, HomePage), (1, CleanPage)]) {
         await tester.tap(navTab(tab));
         await work(tester);
         state[page] = tester.element(find.byType(page));
@@ -395,19 +392,20 @@ void main() {
     testWidgets('a tab caught as it leaves glides up instead of jumping', (
       tester,
     ) async {
-      await launchApp(tester, many());
-      await tester.tap(navTab(2));
-      await work(tester);
-      final list = listOf(tester, LibraryPage)..jumpTo(600);
+      await launchApp(tester, many(), size: const Size(390, 640));
+      final list = listOf(tester, HomePage);
+      final low = list.maxScrollExtent;
+      expect(low, greaterThan(100));
+      list.jumpTo(low);
       await tester.pump();
       await tester.tap(navTab(1));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
-      await tester.tap(navTab(2));
+      await tester.tap(navTab(0));
       await tester.pump();
-      expect(list.pixels, greaterThan(400));
+      expect(list.pixels, greaterThan(low / 2));
       await work(tester);
-      expect(list.pixels, 0);
+      expect(listOf(tester, HomePage).pixels, 0);
       expect(tester.takeException(), isNull);
       await closeApp(tester);
     });
@@ -473,6 +471,74 @@ void main() {
       await closeApp(tester);
     });
 
+    testWidgets('but the library stays exactly where it was', (tester) async {
+      final gallery = Pics(many(400));
+      final s = await launchApp(
+        tester,
+        gallery.items,
+        gallery: gallery,
+        prepare: (s) async {
+          await s.set('libraryLayout', 'square');
+          await s.set('grid', 4);
+        },
+      );
+      await tester.tap(navTab(2));
+      await work(tester);
+      final page = tester.element(find.byType(LibraryPage));
+      final loads = gallery.loads;
+      for (final at in [733.5, 2100.25]) {
+        listOf(tester, LibraryPage).jumpTo(at);
+        await tester.pump();
+        final width = tester.getSize(find.byType(MediaTile).first).width;
+        Future<void> back() async {
+          await tester.tap(navTab(2));
+          for (int i = 0; i < 30; i++) {
+            await tester.pump(frame);
+            expect(listOf(tester, LibraryPage).pixels, at, reason: '$i');
+          }
+          await work(tester);
+        }
+
+        // By the bar, past Clean, and caught before it was out of sight.
+        for (final (tab, wait) in [(1, 0), (0, 0), (1, 60), (0, 60)]) {
+          await tester.tap(navTab(tab));
+          await tester.pump();
+          wait == 0
+              ? await work(tester)
+              : await tester.pump(Duration(milliseconds: wait));
+          await back();
+        }
+        // By a finger.
+        await tester.fling(find.byType(TabPages), const Offset(200, 0), 1200);
+        await work(tester);
+        expect(find.byType(CleanPage), findsOneWidget);
+        await tester.fling(find.byType(CleanPage), const Offset(-200, 0), 1200);
+        await work(tester);
+        expect(listOf(tester, LibraryPage).pixels, at);
+        // While other pages open and close over the tabs.
+        await tester.tap(navTab(0));
+        await work(tester);
+        await tester.tap(find.byTooltip('Settings'));
+        await work(tester);
+        await tester.pageBack();
+        await work(tester);
+        await back();
+        // A photo, opened and closed.
+        await tester.tapAt(const Offset(60, 420));
+        await work(tester);
+        expect(find.byType(Viewer), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await work(tester);
+        expect(listOf(tester, LibraryPage).pixels, at);
+        expect(tester.getSize(find.byType(MediaTile).first).width, width);
+      }
+      expect(tester.element(find.byType(LibraryPage)), page);
+      expect(gallery.loads, loads);
+      expect(s.prefs['grid'], 4);
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
     testWidgets('filters and search outlive leaving the tab', (tester) async {
       await launchApp(tester, many());
       await tester.tap(navTab(2));
@@ -490,7 +556,7 @@ void main() {
       await tester.tap(navTab(2));
       await work(tester);
       expect(shown, findsOneWidget);
-      expect(listOf(tester, LibraryPage).pixels, 0);
+      expect(listOf(tester, LibraryPage).pixels, 300);
       await closeApp(tester);
     });
   });

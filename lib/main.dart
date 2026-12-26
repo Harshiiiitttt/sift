@@ -19,10 +19,16 @@ import 'browse.dart';
 import 'library.dart';
 import 'settings.dart';
 import 'smart.dart';
+import 'sharing.dart';
+import 'telemetry.dart';
 import 'tutorial.dart';
 
+final _sinceStart = Stopwatch();
+
 Future<void> main() async {
+  _sinceStart.start();
   WidgetsFlutterBinding.ensureInitialized();
+  watchErrors();
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks([
       'Inter',
@@ -69,7 +75,7 @@ class _AppState extends ConsumerState<App> {
   static const tabs = ['/home', '/clean', '/library'];
   late final router = GoRouter(
     initialLocation: ref.read(siftProvider).flag('onboarded') ? '/home' : '/',
-    observers: [FromTop()],
+    observers: [FromTop(), if (Telemetry.address.isNotEmpty) PageWatch()],
     routes: [
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute(
@@ -146,9 +152,19 @@ class _AppState extends ConsumerState<App> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) scan.start();
     });
+    final telemetry = ref.read(siftProvider).telemetry..begin();
+    if (_sinceStart.isRunning) {
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
+        telemetry.measureOnce('startup', _sinceStart.elapsedMilliseconds);
+        _sinceStart.stop();
+      });
+    }
     GestureBinding.instance.pointerRouter.addGlobalRoute(touched);
     life = AppLifecycleListener(
-      onPause: () => scan.paused = true,
+      onPause: () {
+        scan.paused = true;
+        ref.read(siftProvider).telemetry.flush();
+      },
       onResume: () {
         scan.paused = false;
         scan.wake();
@@ -234,10 +250,7 @@ class _ShellState extends ConsumerState<_Shell>
   // A page goes back to its top once it is out of sight, however it was left,
   // so that it is there from the first moment it comes into view again.
   late final TabMotion tabs = TabMotion(this, index)
-    ..rested = () => toTop([
-      for (final MapEntry(key: tab, value: lists) in tabTops.entries)
-        if (tab != tabs.target) ...lists,
-    ]);
+    ..rested = () => toTop(restartingTabs(except: tabs.target));
   // Runs while a second Back would leave the app.
   Timer? leaving;
   int get index => widget.shell.currentIndex;
@@ -270,7 +283,10 @@ class _ShellState extends ConsumerState<_Shell>
       tabs.glide(to, still: context.still, velocity: velocity);
     }
     // The tab already open, or one caught before it was out of sight.
-    toTop(tabTops[to] ?? const {}, smooth: !context.still);
+    // Coming back to the library leaves it where it was.
+    if (!changed || to != libraryTab) {
+      toTop(tabTops[to] ?? const {}, smooth: !context.still);
+    }
     if (changed) widget.shell.goBranch(to);
   }
 
@@ -540,13 +556,20 @@ class _WelcomeState extends ConsumerState<Welcome> {
                     ),
                     gap,
                     Text(
-                      'Sift works offline. No accounts, uploads, or ads.',
+                      s.telemetry.available
+                          ? 'Sift works offline. No accounts or ads, and your photos are never uploaded.'
+                          : 'Sift works offline. No accounts, uploads, or ads.',
                       textAlign: TextAlign.center,
                       style: style(16, 470, context.ink.muted),
                     ),
                     const SizedBox(height: 28),
                     for (final e in [
-                      (LucideIcons.shieldCheck, '100% on-device'),
+                      (
+                        LucideIcons.shieldCheck,
+                        s.telemetry.available
+                            ? 'Photos checked on-device'
+                            : '100% on-device',
+                      ),
                       (LucideIcons.circleCheck, 'Safe deletion review'),
                       (LucideIcons.sparkles, 'Smart duplicate & blur scans'),
                     ])
@@ -584,6 +607,14 @@ class _WelcomeState extends ConsumerState<Welcome> {
                         child: const Text('Decide later'),
                       ),
                     ),
+                    if (s.telemetry.available)
+                      TextButton(
+                        onPressed: asking ? null : () => showSharing(context),
+                        child: Text(
+                          'Help improve Sift (optional)',
+                          style: style(13.5, 520, context.ink.muted),
+                        ),
+                      ),
                   ],
                 ),
               ),

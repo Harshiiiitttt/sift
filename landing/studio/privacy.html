@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy policy | Sift</title>
+<meta name="description" content="What Sift keeps on your phone, what you can choose to share, and how to delete it.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-16 -16 132 132'><rect x='-16' y='-16' width='132' height='132' rx='30' fill='%23101010'/><g fill='%23c5f4a5'><path id='h' d='M49 6h36a14 14 0 0 1 0 28H49a14 14 0 0 1 0-28ZM24 23q-1 9 9 18l12 12H24C4 53 5 30 24 23Z'/><use href='%23h' transform='rotate(180 50 50)'/></g></svg>">
+<script>
+let saved=null
+try{saved=localStorage.getItem('sift-theme')}catch{}
+if(saved?saved==='light':matchMedia('(prefers-color-scheme:light)').matches)document.documentElement.classList.add('light')
+</script>
+<style>
+@font-face{font-family:Inter;src:url(Inter.woff2) format('woff2');font-weight:100 900;font-display:swap}
+:root{--bg:#101010;--text:#f5f5f5;--mute:#acacac;--line:#303030;--accent:#c5f4a5;color-scheme:dark}
+.light{--bg:#f7f8f4;--text:#171a16;--mute:#5c6059;--line:#d9dcd3;--accent:#426b2f;color-scheme:light}
+body{margin:0;background:var(--bg);color:var(--text);font:460 17px/1.6 Inter,system-ui,sans-serif}
+main{max-width:68ch;margin:0 auto;padding:clamp(28px,7vw,80px) max(20px,env(safe-area-inset-left)) 96px}
+a{color:inherit;text-underline-offset:3px}a:hover{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+h1{font-size:clamp(32px,6vw,46px);line-height:1.1;letter-spacing:-.035em;margin:36px 0 12px;font-weight:680}
+h2{font-size:22px;letter-spacing:-.02em;margin:48px 0 8px;font-weight:640}
+p,ul{margin:0 0 14px}ul{padding-left:20px}li{margin-bottom:6px}.date{color:var(--mute)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;vertical-align:top;padding:10px 16px 10px 0;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}
+</style>
+</head><body><main>
+<a href="index.html">Back to Sift</a>
+<h1>Privacy policy</h1>
+<p class="date">26 December 2026</p>
+<p>Sift cleans your gallery on your phone. Your photos and videos are never uploaded. There are no accounts and no ads, and everything works offline. Some versions of Sift let you choose to share counts and crash reports. Both are off until you turn them on.</p>
+
+<h2>What stays on your phone</h2>
+<p>Your photos, their names, dates, places and albums, your review history, favourites, scan results and preferences. Text in screenshots is read on the phone to sort them, then discarded. You can clear all of this in Settings or by removing the app. Your phone may sync deletions through its own photo service.</p>
+
+<h2>What you can choose to share</h2>
+<div class="scroll"><table>
+<tr><th scope="col">Choice</th><th scope="col">What it sends</th><th scope="col">Kept for</th></tr>
+<tr><td>Usage statistics</td><td>Days Sift is opened, features used, length of cleaning sessions, number of items reviewed and deleted and their total size, setup steps reached, app version, Android or iOS version, and where the app came from</td><td>400 days</td></tr>
+<tr><td>Crash and performance reports</td><td>The kind of error and where in Sift’s code it happened, whether the app closed, how long starting, loading, scanning and moving between pages take, app version, and Android or iOS version</td><td>90 days</td></tr>
+<tr><td>Report a problem</td><td>What you write, its category, and the two versions if you tick the box</td><td>Until it is settled, then up to 730 days</td></tr>
+<tr><td>The feedback survey</td><td>Your answers. The form is run by <a href="https://tally.so/help/privacy-policy" rel="noopener noreferrer">Tally</a>, under its own policy</td><td>730 days</td></tr>
+</table></div>
+<p>None of these include photos, videos, thumbnails, file names, folders, photo details, contacts, location or advertising identifiers. Error messages are left out because they can name a file.</p>
+
+<h2>How sharing works</h2>
+<ul>
+<li>Usage and crash reports each carry a random number, made on your phone when you turn that choice on. The two cannot be matched to each other. The service keeps only a scrambled form of the number.</li>
+<li>These numbers make reports pseudonymous, not completely anonymous: they show that two reports came from the same installation, but not whose it is.</li>
+<li>Dates are kept to the day. Reports wait on your phone and are sent in small groups over an encrypted connection.</li>
+<li>Your IP address is needed to receive anything over the internet. It is held in memory in scrambled form for up to a day to stop abuse, and is not written to our database. The hosting provider may process it as part of delivering traffic.</li>
+</ul>
+
+<h2>Changing your mind</h2>
+<p>Turn either choice off in Settings, under “Help improve Sift”. Sharing stops at once, anything still waiting is erased, and Sift asks the service to delete what that installation sent. If you are offline, it asks the next time you are connected. Backups are encrypted and expire within 14 days. Totals that point to no installation are kept.</p>
+<p>If you remove the app without turning sharing off first, we cannot tell which data was yours. It expires on the dates above. A problem you reported carries no identifier, so it cannot be found again either.</p>
+
+<h2>This website</h2>
+<p>It sets no cookies. Pressing “Download app” may add one to a daily count for that button, with nothing about you attached. Browsers that send a do not track or global privacy control signal are left out. Your choice of theme is saved in your browser.</p>
+
+<h2>Who sees it</h2>
+<p>Only the people who run Sift. The service and its database are hosted by <a href="https://fly.io/legal/privacy-policy/" rel="noopener noreferrer">Fly.io</a>. Nothing is sold, shared with advertisers or used to build a profile of you. Figures drawn from this data cover only those who chose to share, and Sift does not present them as everyone.</p>
+
+<h2>Questions</h2>
+<p>Open an issue <a href="https://github.com/Harshiiiitttt/sift/issues" rel="noopener noreferrer">on GitHub</a>. Issues are public, so leave out personal details.</p>
+</main></body></html>

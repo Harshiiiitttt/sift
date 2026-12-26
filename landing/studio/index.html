@@ -17,6 +17,8 @@ let saved=null
 try{saved=localStorage.getItem('sift-theme')}catch{}
 if(saved?saved==='light':matchMedia('(prefers-color-scheme:light)').matches)document.documentElement.classList.add('light')
 </script>
+<!-- Where presses of the download button are counted. Empty means they are not. -->
+<meta name="sift-telemetry" content="">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="preload" href="roll.webp" as="image" type="image/webp">
@@ -98,7 +100,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
 </div>
 
 <section id="how" aria-labelledby="how-title">
-  <div id="try" class="ways"><div class="how-panel"><div class="story panel wrap">
+  <div id="try" class="ways"><div class="how-panel"><div class="how-rise"><div class="story panel wrap">
     <div class="watch" aria-hidden="true"><div class="watch-frame crop"><div class="pile">
       <div class="card e"><i class="pic" style="--c:1;--r:0"></i></div><div class="card d"><i class="pic" style="--c:1;--r:1"></i></div><div class="card c"><div class="swing"><i class="pic" style="--c:0;--r:1"></i><span class="stamp heart"><svg><use href="#heart"/></svg></span></div></div><div class="card b"><div class="swing"><i class="pic" style="--c:2;--r:2"></i><span class="stamp queue"><svg><use href="#queue"/></svg></span></div></div><div class="card a"><div class="swing"><i class="pic" style="--c:2;--r:0"></i><span class="stamp keep"><svg><use href="#keep"/></svg></span></div></div>
       <span class="edge right keep"><svg><use href="#keep"/></svg></span><span class="edge left queue"><svg><use href="#queue"/></svg></span><span class="edge up heart"><svg><use href="#heart"/></svg></span>
@@ -111,7 +113,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
 <li class="step up"><div class="mini" aria-hidden="true"><i class="pic" style="--c:0;--r:1"></i><svg class="heart"><use href="#heart"/></svg></div><div class="say"><h3>Up to favourite</h3><p>Save the shots you love to Favourites in Sift.</p></div></li>
       </ol>
     </div>
-  </div></div></div>
+  </div></div></div></div>
 </section>
 </div>
 
@@ -189,11 +191,11 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
   </div>
 </section>
 
-<div class="wrap">
+<div class="wrap closing">
   <div class="panel home-panel">
     <section id="privacy" aria-labelledby="privacy-title">
       <div><h2 id="privacy-title">Your gallery stays on your phone.</h2>
-        <p>Sift scans locally. No accounts, ads, or uploads. You choose which photos it can see.</p></div>
+        <p>Sift scans locally. No accounts or ads, and your photos are never uploaded. You choose which photos it can see. <a href="privacy.html">Privacy policy</a></p></div>
       <div class="shot privacy-shot" role="img" aria-label="Privacy preview: Sift works offline, with no accounts, uploads or ads"><span class="shot-drift"><div class="phone" aria-hidden="true" data-ui="privacy"><div class="ui ui-privacy"><div class="u-body u-mid"><span class="u-badge sq"><svg><use href="#lock"/></svg></span><h4>Your gallery stays on your phone.</h4><p class="u-sub">Sift works offline. No accounts, uploads, or ads.</p><div class="u-card u-line"><svg><use href="#shield"/></svg><b>100% on-device</b></div><div class="u-card u-line"><svg><use href="#keep"/></svg><b>Safe deletion review</b></div><div class="u-card u-line"><svg><use href="#images"/></svg><b>Duplicate and blur scans</b></div></div></div></div></span></div>
     </section>
     <section id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>
@@ -217,7 +219,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
       <div class="fan" aria-hidden="true"><i class="pic" style="--c:2;--r:1"></i><i class="pic" style="--c:1;--r:2"></i><i class="pic" style="--c:2;--r:2"></i></div>
     </div>
     <button id="footer-download" class="primary get" type="button" data-label="Coming soon"><span>Download app</span><svg viewBox="0 0 24 24" aria-hidden="true"><g class="drop"><path class="stem" d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/></g><path class="tray" d="M5 19.5h14"/></svg></button>
-    <div class="foot-nav"><a href="#how">How it works</a><a href="#clean">Smart clean</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></div>
+    <div class="foot-nav"><a href="#how">How it works</a><a href="#clean">Smart clean</a><a href="#privacy">Privacy</a><a href="privacy.html">Privacy policy</a><a href="#faq">FAQ</a></div>
     <div class="foot-row">
       <a href="#top" class="brand" aria-label="Sift, back to the start"><svg aria-hidden="true"><use href="#logo"/></svg></a>
       <a class="feedback" target="_blank" rel="noopener noreferrer" hidden>Leave feedback <svg><use href="#arrow"/></svg></a>

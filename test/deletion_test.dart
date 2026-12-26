@@ -1,20 +1,21 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:sift/achievements.dart';
 import 'package:sift/design.dart';
 import 'package:sift/effects.dart';
 import 'package:sift/gallery.dart';
+import 'package:sift/icons.dart';
 import 'package:sift/media.dart';
-import 'package:sift/session.dart';
+import 'package:sift/review.dart';
 import 'package:sift/store.dart';
 import 'package:sift/totals.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support.dart' show slide;
 
 final pictures = [
   for (final name in ['coast', 'bridge', 'city'])
@@ -43,7 +44,8 @@ class Trash extends Gallery {
   Trash(this.items);
   List<Media> items;
   Completer<int> answer = Completer();
-  int asked = 0;
+  int asked = 0, calls = 0;
+  bool fails = false;
   @override
   Future<GalleryResult> load({
     bool ask = false,
@@ -55,8 +57,10 @@ class Trash extends Gallery {
   );
   @override
   Future<Set<String>> remove(List<Media> requested) async {
+    calls++;
     asked = requested.length;
     final n = await answer.future;
+    if (fails) throw PlatformException(code: 'gone');
     final keys = requested.take(n).map((m) => m.key).toSet();
     items = items.where((m) => !keys.contains(m.key)).toList();
     return keys;
@@ -95,21 +99,6 @@ void main() {
         ),
       );
 
-  // Writes .tools/<name>.png when run with --dart-define=SIFT_PREVIEW=true.
-  Future<void> capture(WidgetTester tester, String name) async {
-    if (!const bool.fromEnvironment('SIFT_PREVIEW')) return;
-    await tester.runAsync(() async {
-      final box =
-          boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
-      final image = await box.toImage();
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      await File(
-        '.tools/delete-$name.png',
-      ).writeAsBytes(data!.buffer.asUint8List());
-      image.dispose();
-    });
-  }
-
   void phone(WidgetTester tester, [Size size = const Size(390, 844)]) {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -132,9 +121,14 @@ void main() {
     int marked = 6,
     InkSet ink = InkSet.dark,
     bool still = false,
+    Size size = const Size(390, 844),
+    double text = 1,
+    int bytes = 50000000,
   }) async {
-    phone(tester);
-    final gallery = Trash([for (int i = 0; i < count; i++) Item(i)]);
+    phone(tester, size);
+    final gallery = Trash([
+      for (int i = 0; i < count; i++) Item(i, size: bytes),
+    ]);
     final s = (await tester.runAsync(() async {
       final s = await Sift.open(factory: databaseFactoryFfi, gallery: gallery);
       await s.refresh();
@@ -157,6 +151,7 @@ void main() {
           ),
           ink,
           still: still,
+          text: text,
         ),
       ),
     );
@@ -167,103 +162,89 @@ void main() {
     return (s, gallery);
   }
 
-  Future<void> accept(WidgetTester tester, String button) async {
-    await tester.tap(find.text(button));
-    await tester.pumpAndSettle();
-    expect(find.byType(BottomSheet), findsOneWidget);
-    expect(find.byType(Dialog), findsNothing);
-    expect(
-      find.textContaining('will be freed from your gallery'),
-      findsOneWidget,
+  // What the slider is showing, from 0 at rest to 1 at its end.
+  double thumb(WidgetTester tester) {
+    final bar = tester.getRect(find.byType(DeleteSlider));
+    final icon = tester.getCenter(
+      find.descendant(
+        of: find.byType(DeleteSlider),
+        matching: find.byType(SiftIcon),
+      ),
     );
-    expect(find.text('Cancel').hitTestable(), findsOneWidget);
-    await tester.tap(find.text('Delete'));
-    await tester.pump();
-    // The dialog's own exit.
-    await tester.pump(const Duration(milliseconds: 230));
-    await real(tester);
+    return (icon.dx - bar.left - 32) / (bar.width - DeleteSlider.height);
   }
 
-  double opacity(WidgetTester tester, int i) => tester
-      .widget<FadeTransition>(
-        find
-            .descendant(
-              of: find
-                  .ancestor(
-                    of: find.byType(MediaTile).at(i),
-                    matching: find.byType(AnimatedOpacity),
-                  )
-                  .first,
-              matching: find.byType(FadeTransition),
-            )
-            .first,
-      )
-      .opacity
-      .value;
-  double width(WidgetTester tester, int i) =>
-      tester.getRect(find.byType(MediaTile).at(i)).width;
+  test('the slider holds back, then gives way without a jump', () {
+    expect(DeleteSlider.resist(0), 0);
+    double last = 0;
+    for (double p = .02; p < DeleteSlider.commit; p += .02) {
+      final at = DeleteSlider.resist(p);
+      expect(at, greaterThan(last));
+      expect(at, lessThan(p));
+      last = at;
+    }
+    // Nothing about the thumb shows where a yes begins.
+    for (double p = .01; p <= 1; p += .01) {
+      final step = DeleteSlider.resist(p) - DeleteSlider.resist(p - .01);
+      expect(step, inInclusiveRange(.004, .018), reason: '$p');
+    }
+    expect(DeleteSlider.resist(1), 1);
+    for (final p in [.1, .3, .5, .8]) {
+      expect(DeleteSlider.fingerAt(DeleteSlider.resist(p)), closeTo(p, .0001));
+    }
+  });
 
   for (final (ink, name) in const [
     (InkSet.dark, 'dark'),
     (InkSet.light, 'light'),
   ]) {
-    testWidgets('tiles compress and dissolve before the summary ($name)', (
-      tester,
-    ) async {
+    testWidgets('a completed slide waits for the gallery, then shows the check '
+        '($name)', (tester) async {
       final (s, gallery) = await queue(tester, ink: ink);
-      // Selected tiles already sit five percent inside their cells.
-      final cell = (390 - 32 - 10) / 2;
-      expect(width(tester, 0), closeTo(cell * .95, .5));
-      final button = tester.getRect(find.byType(FilledButton));
-      expect(find.text('300 MB to free'), findsOneWidget);
-      expect(find.text('6 photos'), findsOneWidget);
-      await capture(tester, '$name-0');
-      await accept(tester, 'Delete 6 items · 300 MB');
+      expect(find.text('6 selected'), findsOneWidget);
+      expect(find.text('300 MB estimated'), findsOneWidget);
+      expect(find.text('Slide to delete 6 photos'), findsOneWidget);
+      expect(find.byTooltip('Deselect'), findsNWidgets(6));
+      await slide(tester);
+      await real(tester);
+      expect(gallery.calls, 1);
       expect(gallery.asked, 6);
+      // Nothing claims success while the system is still asking.
+      await tester.pump(const Duration(seconds: 3));
       expect(find.byType(DeletionStatus), findsNothing);
-      expect(find.text('Deleting 0 of 6…'), findsOneWidget);
-      expect(tester.getRect(find.byType(FilledButton)), button);
-      expect(find.byType(LinearProgressIndicator), findsNothing);
-      expect(find.text('6 items'), findsOneWidget);
-      await capture(tester, '$name-1');
+      expect(find.text('Waiting for your gallery'), findsOneWidget);
+      expect(s.deleted, 0);
+      expect(thumb(tester), closeTo(1, .01));
       // Nothing can be changed or left behind part way.
-      await tester.tap(
-        find.byTooltip('Restore to kept').first,
-        warnIfMissed: false,
-      );
+      await tester.tap(find.byTooltip('Deselect').first, warnIfMissed: false);
       await tester.binding.handlePopRoute();
       await tester.pump();
       expect(find.byType(PendingPage), findsOneWidget);
+      expect(find.text('6 selected'), findsOneWidget);
       expect(s.pending.length, 6);
 
       gallery.answer.complete(6);
       await real(tester);
-      // The rows hold their places while each tile goes in turn.
-      expect(find.byType(MediaTile), findsNWidgets(6));
-      expect(find.byType(DeletionStatus), findsNothing);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(opacity(tester, 0), lessThan(.4));
-      expect(width(tester, 0), lessThan(cell * .9));
-      expect(opacity(tester, 5), 1);
-      await capture(tester, '$name-2');
-      await tester.pump(const Duration(milliseconds: 245));
-      expect(opacity(tester, 5), 0);
-      expect(find.text('Deleting 6 of 6…'), findsOneWidget);
-      expect(find.text('0 items'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 20));
-      await tester.pump();
       expect(find.byType(DeletionStatus), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 420));
-      await capture(tester, '$name-3');
+      final flights = tester
+          .widget<DeletionStatus>(find.byType(DeletionStatus))
+          .flights;
+      expect(flights.length, 6);
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(find.text('Done').hitTestable(), findsNothing);
       await tester.pumpAndSettle();
-      expect(find.byType(MediaTile), findsNothing);
-      expect(find.text('Removed'), findsOneWidget);
-      // The figure at the top, and everything freed so far.
+      expect(find.text('6 photos deleted'), findsOneWidget);
+      expect(find.text('Size of deleted files'), findsOneWidget);
       expect(find.text('300 MB'), findsNWidgets(2));
       expect(find.text('300 MB → 0 B'), findsOneWidget);
-      expect(find.text('6 photos removed from gallery'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await capture(tester, '$name-4');
+      // The achievement follows the check, and is shown only once.
+      expect(find.byType(UnlockPage), findsOneWidget);
+      expect(find.text('First Sweep'), findsWidgets);
+      await real(tester);
+      expect(s.newBadges, isEmpty);
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
       expect(find.byType(PendingPage), findsNothing);
@@ -271,52 +252,154 @@ void main() {
     });
   }
 
-  testWidgets('a hundred photos leave as fast as eight', (tester) async {
-    final (_, gallery) = await queue(tester, count: 100, marked: 100);
-    await accept(tester, 'Delete 100 items · 5.0 GB');
-    gallery.answer.complete(100);
-    await real(tester);
-    await tester.pump(const Duration(milliseconds: 560));
-    await tester.pump();
-    expect(find.byType(DeletionStatus), findsOneWidget);
+  testWidgets('a slide let go early springs back and asks for nothing', (
+    tester,
+  ) async {
+    final (s, gallery) = await queue(tester);
+    for (final share in [.2, .5, .62]) {
+      await slide(tester, share);
+      expect(thumb(tester), greaterThan(.05), reason: '$share');
+      await tester.pumpAndSettle();
+      expect(thumb(tester), closeTo(0, .001), reason: '$share');
+    }
+    // Past the point of giving way, and then back again.
+    final bar = tester.getRect(find.byType(DeleteSlider));
+    final hand = await tester.startGesture(
+      bar.centerLeft + const Offset(32, 0),
+    );
+    for (final dx in [20.0, 200.0, 30.0, -190.0]) {
+      await hand.moveBy(Offset(dx, 0));
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    await hand.up();
     await tester.pumpAndSettle();
-    expect(find.text('5.0 GB'), findsNWidgets(2));
+    // A swipe that starts beyond the thumb is not a slide, and nor is a tap.
+    await tester.dragFrom(bar.center, const Offset(200, 0));
+    await tester.pumpAndSettle();
+    await tester.tapAt(bar.center);
+    await tester.pumpAndSettle();
+    expect(thumb(tester), closeTo(0, .001));
+    expect(gallery.calls, 0);
+    expect(s.pending.length, 6);
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('sliding again while waiting does not ask twice', (tester) async {
+    final (s, gallery) = await queue(tester);
+    await slide(tester);
+    await slide(tester);
+    await real(tester);
+    await slide(tester);
+    await real(tester);
+    expect(gallery.calls, 1);
+    // Nor can the store be asked from elsewhere.
+    expect(
+      await tester.runAsync(
+        () => s.deleteSelected(s.pending.map((m) => m.key).toSet()),
+      ),
+      0,
+    );
+    expect(gallery.calls, 1);
+    gallery.answer.complete(6);
+    await real(tester);
+    await tester.pumpAndSettle();
+    expect(s.deleted, 6);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final fails in [false, true]) {
+    testWidgets('a deletion that is ${fails ? "failed" : "cancelled"} restores '
+        'the queue', (tester) async {
+      final (s, gallery) = await queue(tester);
+      gallery.fails = fails;
+      await slide(tester);
+      await real(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      gallery.answer.complete(0);
+      await real(tester);
+      expect(find.byType(DeletionStatus), findsNothing);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(thumb(tester), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump();
+      expect(thumb(tester), closeTo(0, .001));
+      expect(
+        find.text(
+          fails
+              ? 'Could not delete. Everything is still in your queue.'
+              : 'Nothing was deleted.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('6 selected'), findsOneWidget);
+      expect((s.pending.length, s.deleted, s.recovered), (6, 0, 0));
+      expect(s.newBadges, isEmpty);
+      // It can be tried again straight away.
+      gallery
+        ..fails = false
+        ..answer = (Completer()..complete(6));
+      await real(tester);
+      await tester.pumpAndSettle();
+      await slide(tester);
+      await real(tester);
+      await tester.pumpAndSettle();
+      expect(gallery.calls, 2);
+      expect(s.deleted, 6);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('hundreds of photos build only what is on screen', (
+    tester,
+  ) async {
+    final (s, gallery) = await queue(tester, count: 450, marked: 450);
+    expect(find.byType(MediaTile).evaluate().length, lessThan(40));
+    await tester.fling(find.byType(GridView), const Offset(0, -900), 4000);
+    await tester.pumpAndSettle();
+    await slide(tester);
+    gallery.answer.complete(450);
+    await real(tester);
+    await real(tester);
+    // In groups of two hundred, and never more photos in flight than fit.
+    expect(gallery.calls, 3);
+    final status = tester.widget<DeletionStatus>(find.byType(DeletionStatus));
+    expect(status.flights.length, inInclusiveRange(6, 12));
+    await tester.pumpAndSettle();
+    expect(find.text('450 photos deleted'), findsOneWidget);
+    // Everything it earned at once, in one sequence.
+    expect(find.byType(UnlockPage), findsOneWidget);
+    expect(s.unlocked, milestones);
+    expect(find.text('Sift Legend'), findsWidgets);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('a partial deletion keeps the rest and returns to the queue', (
     tester,
   ) async {
-    final (s, gallery) = await queue(tester, count: 8);
-    await accept(tester, 'Delete 6 items · 300 MB');
+    final (s, gallery) = await queue(tester, count: 8, bytes: 5000000);
+    await slide(tester);
     gallery.answer.complete(2);
     await real(tester);
-    await tester.pump(const Duration(milliseconds: 230));
-    expect(opacity(tester, 0), 0);
-    expect(opacity(tester, 5), 1);
-    await tester.pumpAndSettle();
-    expect(find.text('Partially removed'), findsOneWidget);
     expect(
-      find.text('4 items were not removed and stay in your queue.'),
+      tester.widget<DeletionStatus>(find.byType(DeletionStatus)).flights.length,
+      2,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 photos deleted'), findsOneWidget);
+    expect(find.text('2 / 6'), findsOneWidget);
+    expect(
+      find.text('4 items were not deleted and stay in your queue.'),
       findsOneWidget,
     );
-    expect(find.text('2 / 6'), findsOneWidget);
+    expect((s.deleted, s.recovered), (2, 10000000));
     await tester.tap(find.text('Back to queue'));
     await tester.pumpAndSettle();
     expect(find.byType(MediaTile), findsNWidgets(4));
-    expect(find.textContaining('Delete 4 items'), findsOneWidget);
-    // A second attempt starts afresh and can be cancelled by the system.
-    gallery.answer = Completer()..complete(0);
-    await accept(tester, 'Delete 4 items · 200 MB');
-    await tester.pumpAndSettle();
-    expect(find.text('Nothing removed'), findsOneWidget);
-    expect(find.text('0 / 4'), findsOneWidget);
-    expect(find.text('Gallery size'), findsNothing);
-    await capture(tester, 'none');
-    await tester.tap(find.text('Back to queue'));
-    await tester.pumpAndSettle();
-    expect(s.pending.length, 4);
-    expect(opacity(tester, 0), 1);
+    expect(find.text('4 selected'), findsOneWidget);
+    expect(find.text('Slide to delete 4 photos'), findsOneWidget);
+    expect(thumb(tester), closeTo(0, .001));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -324,25 +407,124 @@ void main() {
   testWidgets('reduce motion goes straight to the final figures', (
     tester,
   ) async {
-    final (_, gallery) = await queue(tester, still: true);
+    final (_, gallery) = await queue(tester, still: true, bytes: 5000000);
     gallery.answer.complete(6);
-    await tester.tap(find.text('Delete 6 items · 300 MB'));
-    await tester.pump();
-    await tester.pump();
-    await tester.tap(find.text('Delete'));
-    await tester.pump();
+    await slide(tester);
     await real(tester);
-    // No time has passed on the animation clock.
-    expect(find.text('Removed'), findsOneWidget);
-    expect(find.text('300 MB'), findsNWidgets(2));
+    expect(find.text('6 photos deleted'), findsOneWidget);
+    expect(find.text('30.0 MB'), findsNWidgets(2));
     expect(find.text('Done').hitTestable(), findsOneWidget);
     expect(tester.hasRunningAnimations, false);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('the summary rolls, settles, then offers a way on', (
+  testWidgets(
+    'a photo opens large, moves on, and is what turns into the check',
+    (tester) async {
+      final (s, gallery) = await queue(tester, bytes: 5000000);
+      final small = tester.getRect(find.byType(MediaTile).at(1));
+      await tester.tapAt(small.center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Show grid'), findsOneWidget);
+      final pages = find.byType(PageView);
+      expect(tester.getRect(pages).height, greaterThan(400));
+      await tester.drag(pages, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      // Back leaves the photo before it leaves the page.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(PendingPage), findsOneWidget);
+      expect(find.byTooltip('Expand photo'), findsOneWidget);
+      await tester.tap(find.byTooltip('Expand photo'));
+      await tester.pumpAndSettle();
+      await slide(tester);
+      gallery.answer.complete(6);
+      await real(tester);
+      final flights = tester
+          .widget<DeletionStatus>(find.byType(DeletionStatus))
+          .flights;
+      expect(flights.single.from.height, greaterThan(400));
+      await tester.pumpAndSettle();
+      expect(s.deleted, 6);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('selection can be changed one by one or all at once', (
     tester,
   ) async {
+    await queue(tester);
+    await tester.tap(find.byTooltip('Deselect').first);
+    await tester.pumpAndSettle();
+    expect(find.text('5 selected'), findsOneWidget);
+    expect(find.text('250 MB estimated'), findsOneWidget);
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    expect(find.text('6 selected'), findsOneWidget);
+    await tester.tap(find.byTooltip('Deselect all'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 selected'), findsOneWidget);
+    expect(find.text('Select photos to delete'), findsOneWidget);
+    // With nothing chosen the slider does not move.
+    await slide(tester);
+    expect(thumb(tester), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('restoring a photo moves the others into its place', (
+    tester,
+  ) async {
+    await queue(tester);
+    final places = [
+      for (int i = 0; i < 2; i++)
+        tester.getTopLeft(find.byType(MediaTile).at(i)),
+    ];
+    await tester.tap(find.byTooltip('Deselect').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Restore to kept'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 190));
+    await real(tester);
+    await tester.pump(const Duration(milliseconds: 40));
+    // On its way: neither where it was nor where it is going.
+    expect(
+      tester.getTopLeft(find.byType(MediaTile).first).dx,
+      inExclusiveRange(places[0].dx, places[1].dx),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.getTopLeft(find.byType(MediaTile).first), places[0]);
+    expect(find.byType(MediaTile), findsNWidgets(5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('without sliding, the same deletion asks first', (tester) async {
+    final (s, gallery) = await queue(tester, bytes: 5000000);
+    final handle = tester.ensureSemantics();
+    final node = tester.getSemantics(find.bySemanticsLabel('Delete 6 photos'));
+    expect(
+      node,
+      containsSemantics(isButton: true, isEnabled: true, hasTapAction: true),
+    );
+    for (final yes in [false, true]) {
+      tester.semantics.tap(find.semantics.byLabel('Delete 6 photos'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(gallery.calls, 0);
+      if (yes) gallery.answer.complete(6);
+      await tester.tap(find.text(yes ? 'Delete' : 'Cancel'));
+      await tester.pumpAndSettle();
+    }
+    await real(tester);
+    await tester.pumpAndSettle();
+    expect(s.deleted, 6);
+    handle.dispose();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the result taps once, then offers a way on', (tester) async {
     phone(tester);
     final taps = <Object?>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -359,19 +541,19 @@ void main() {
       ),
     );
     final list = [Item(0), Item(1, video: true)];
+    int celebrations = 0;
     await tester.pumpWidget(
       app(
-        Scaffold(
-          body: DeletionStatus(
-            list,
-            MediaTotals(list),
-            120000000,
-            () {},
-            before: 400000000,
-            total: 140000000,
-            milestone: 100000000,
-            haptics: true,
-          ),
+        DeletionStatus(
+          list,
+          MediaTotals(list),
+          120000000,
+          () {},
+          before: 400000000,
+          total: 140000000,
+          unlocked: const [100000000],
+          haptics: true,
+          celebrate: () => celebrations++,
         ),
         InkSet.light,
       ),
@@ -380,47 +562,50 @@ void main() {
     expect(find.text('100 MB'), findsNothing);
     expect(find.text('Done').hitTestable(), findsNothing);
     expect(taps, isEmpty);
+    expect(celebrations, 0);
     await tester.pumpAndSettle();
     expect(taps, ['HapticFeedbackType.lightImpact']);
+    expect(celebrations, 1);
     for (final text in [
       '100 MB',
       '400 MB → 300 MB',
-      '1 photo and 1 video removed from gallery',
+      '1 photo and 1 video deleted',
       '+120 MB',
-      '100 MB freed',
-      '−100 MB freed',
-      'Total freed',
-      'Next: 500 MB',
+      'First Sweep',
+      'Total deleted',
+      'Next: Space Maker at 500 MB',
       'Done',
     ]) {
       expect(find.text(text), findsOneWidget, reason: text);
     }
-    expect(find.byType(Panel), findsNothing);
-    expect(find.byType(Pill), findsNothing);
   });
 
   for (final ink in [InkSet.dark, InkSet.light]) {
     for (final text in [1.0, 2.0]) {
       testWidgets(
-        'every result fits a small ${ink == InkSet.dark ? "dark" : "light"} '
+        'queue and results fit a small ${ink == InkSet.dark ? "dark" : "light"} '
         'screen, text x$text',
         (tester) async {
-          phone(tester, const Size(320, 568));
+          await queue(tester, ink: ink, size: const Size(320, 568), text: text);
+          expect(tester.takeException(), isNull);
+          await tester.tap(find.byTooltip('Expand photo'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
           final list = [Item(0), Item(1, size: 0), Item(2, video: true)];
-          for (final n in [0, 1, 3]) {
+          for (final n in [1, 2, 3]) {
             await tester.pumpWidget(
               app(
-                Scaffold(
-                  body: DeletionStatus(
-                    key: ValueKey(n),
-                    list,
-                    MediaTotals(list.take(n)),
-                    -5,
-                    () {},
-                    before: 34370000000,
-                    milestone: 100000000,
-                    remaining: n < 3,
-                  ),
+                DeletionStatus(
+                  key: ValueKey(n),
+                  list,
+                  MediaTotals(list.take(n)),
+                  -5,
+                  () {},
+                  before: 34370000000,
+                  total: 1200000000,
+                  unlocked: const [100000000, 500000000, 1000000000],
+                  remaining: n < 3,
                 ),
                 ink,
                 text: text,

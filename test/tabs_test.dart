@@ -327,7 +327,7 @@ void main() {
   });
 
   for (final (index, page) in const [(0, HomePage), (1, CleanPage)]) {
-    testWidgets('Settings slides over $page and hands it back as it was', (
+    testWidgets('Settings slides over $page and hands it back at its top', (
       tester,
     ) async {
       await launch(tester);
@@ -347,9 +347,11 @@ void main() {
         of: find.byType(page),
         matching: find.byType(ListView),
       );
+      final y = tester.getTopLeft(gear).dy;
+      // Wherever it was left, it is back at its top.
       await tester.drag(list, const Offset(0, -24));
       await tester.pumpAndSettle();
-      final y = tester.getTopLeft(gear).dy;
+      expect(tester.getTopLeft(gear).dy, lessThan(y));
       haptics.clear();
       await tester.tap(gear);
       await tester.tap(gear, warnIfMissed: false);

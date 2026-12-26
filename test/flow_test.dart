@@ -13,6 +13,7 @@ import 'package:sift/main.dart';
 import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support.dart' show slide;
 
 class TutorialImage extends Media {
   TutorialImage(int i)
@@ -303,14 +304,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(SiftNav), findsNothing);
     await capture('review');
-    await tester.tap(find.text('Deselect all'));
+    await tester.tap(find.byTooltip('Deselect all'));
     await tester.pumpAndSettle();
-    expect(find.text('0 items'), findsOneWidget);
+    expect(find.text('0 selected'), findsOneWidget);
     await tester.tap(find.byTooltip('Select').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('Delete 1 item'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('Slide to delete 1 photo'), findsOneWidget);
+    await slide(tester, .4);
     await tester.pumpAndSettle();
     expect(s.pending.length, 2);
     expect(s.deleted, 0);
@@ -318,7 +318,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Statistics'));
     await tester.pumpAndSettle();
-    expect(find.text('2 media reviewed'), findsOneWidget);
+    expect(find.textContaining('2 of '), findsOneWidget);
     await capture('statistics');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

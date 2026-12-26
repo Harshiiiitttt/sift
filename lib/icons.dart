@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:path_drawing/path_drawing.dart';
 
@@ -28,7 +29,20 @@ enum Glyph {
   bento(
     'M4.3 1.8h4.1a2.5 2.5 0 0 1 2.5 2.5v6.5a2.5 2.5 0 0 1-2.5 2.5h-4.1a2.5 2.5 0 0 1-2.5-2.5v-6.5a2.5 2.5 0 0 1 2.5-2.5Z M15.6 1.8h4.1a2.5 2.5 0 0 1 2.5 2.5v1.7a2.5 2.5 0 0 1-2.5 2.5h-4.1a2.5 2.5 0 0 1-2.5-2.5v-1.7a2.5 2.5 0 0 1 2.5-2.5Z M4.3 15.5h4.1a2.5 2.5 0 0 1 2.5 2.5v1.7a2.5 2.5 0 0 1-2.5 2.5h-4.1a2.5 2.5 0 0 1-2.5-2.5v-1.7a2.5 2.5 0 0 1 2.5-2.5Z M15.6 10.7h4.1a2.5 2.5 0 0 1 2.5 2.5v6.5a2.5 2.5 0 0 1-2.5 2.5h-4.1a2.5 2.5 0 0 1-2.5-2.5v-6.5a2.5 2.5 0 0 1 2.5-2.5Z',
   ),
-  back('M14.5 18l-6-6 6-6', 2.2);
+  back('M14.5 18l-6-6 6-6', 2.2),
+  grow(
+    'M14 10l6-6 M15 4h5v5 M10 14l-6 6 M9 20H4v-5 M14 14l6 6 M20 15v5h-5 M10 10L4 4 M4 9V4h5',
+    2.1,
+  ),
+  tiles(
+    'M5.6 4h3a1.6 1.6 0 0 1 1.6 1.6v3a1.6 1.6 0 0 1-1.6 1.6h-3a1.6 1.6 0 0 1-1.6-1.6v-3a1.6 1.6 0 0 1 1.6-1.6Z M15.4 4h3a1.6 1.6 0 0 1 1.6 1.6v3a1.6 1.6 0 0 1-1.6 1.6h-3a1.6 1.6 0 0 1-1.6-1.6v-3a1.6 1.6 0 0 1 1.6-1.6Z M5.6 13.8h3a1.6 1.6 0 0 1 1.6 1.6v3a1.6 1.6 0 0 1-1.6 1.6h-3a1.6 1.6 0 0 1-1.6-1.6v-3a1.6 1.6 0 0 1 1.6-1.6Z M15.4 13.8h3a1.6 1.6 0 0 1 1.6 1.6v3a1.6 1.6 0 0 1-1.6 1.6h-3a1.6 1.6 0 0 1-1.6-1.6v-3a1.6 1.6 0 0 1 1.6-1.6Z',
+    2,
+  ),
+  slide('M6.5 7l5 5-5 5 M12.5 7l5 5-5 5', 1.9),
+  medal(
+    'M12 2.6a6.2 6.2 0 1 1 0 12.4a6.2 6.2 0 1 1 0-12.4Z M12 6.6a2.2 2.2 0 1 1 0 4.4a2.2 2.2 0 1 1 0-4.4Z M8.2 14l-1.4 7.4L12 18.6l5.2 2.8L15.8 14',
+    2,
+  );
 
   const Glyph(this.data, [this.stroke]);
   final String data;
@@ -40,30 +54,57 @@ enum Glyph {
 }
 
 class SiftIcon extends StatelessWidget {
-  const SiftIcon(this.glyph, {super.key, this.size, this.color, this.fill = 0});
+  const SiftIcon(
+    this.glyph, {
+    super.key,
+    this.size,
+    this.color,
+    this.fill = 0,
+    this.lead = 0,
+  });
   final Glyph glyph;
   final double? size;
   final Color? color;
   // How much of an outline is filled in.
   final double fill;
+  // How far the second chevron of [Glyph.slide] has run ahead, from 0 to 1.
+  final double lead;
   @override
   Widget build(BuildContext context) {
     final theme = IconTheme.of(context);
     return CustomPaint(
       size: Size.square(size ?? theme.size ?? 24),
-      painter: _GlyphPainter(glyph, color ?? theme.color!, fill),
+      painter: _GlyphPainter(glyph, color ?? theme.color!, fill, lead),
     );
   }
 }
 
 class _GlyphPainter extends CustomPainter {
-  const _GlyphPainter(this.glyph, this.color, this.fill);
+  const _GlyphPainter(this.glyph, this.color, this.fill, this.lead);
+  static final _chevron = parseSvgPathData('M6.5 7l5 5-5 5');
   final Glyph glyph;
   final Color color;
-  final double fill;
+  final double fill, lead;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 24);
+    if (glyph == Glyph.slide && lead != 0) {
+      final pen = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = glyph.stroke!
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      for (final (x, alpha) in [
+        (-.7 * lead, 1 - .5 * lead.clamp(0.0, 1.0)),
+        (6 + 1.6 * lead, 1.0),
+      ]) {
+        canvas.drawPath(
+          _chevron.shift(Offset(x, 0)),
+          pen..color = color.withValues(alpha: color.a * alpha),
+        );
+      }
+      return;
+    }
     final solid = glyph.stroke == null ? 1.0 : fill;
     if (solid > 0) {
       canvas.drawPath(
@@ -86,5 +127,53 @@ class _GlyphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_GlyphPainter old) =>
-      old.glyph != glyph || old.color != color || old.fill != fill;
+      old.glyph != glyph ||
+      old.color != color ||
+      old.fill != fill ||
+      old.lead != lead;
+}
+
+// Statistics, as three outlined columns. They stand as tall as the Delete icon
+// and their walls are as heavy as the gear's. [play] sends a ripple through the
+// columns, and rests at 0 or 1.
+class BarsIcon extends CustomPainter {
+  const BarsIcon(this.color, [this.play = 1]);
+  final Color color;
+  final double play;
+  static const stroke = 2.0;
+  // Outer width, the space between, and how tall each column is.
+  static const _wide = 5.6, _apart = 1.8, _foot = 22.0;
+  static const _tall = [14.4, 20.0, 9.2];
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    final pen = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke;
+    const left = (24 - 3 * _wide - 2 * _apart) / 2;
+    for (int i = 0; i < 3; i++) {
+      final t = ((play - .13 * i) / .74).clamp(0.0, 1.0);
+      // Gives, then rises a little past its height before it rests.
+      final wave = t == 0 || t == 1
+          ? 0.0
+          : -math.sin(2 * math.pi * t) * (1 - t) * .62;
+      final tall = (_tall[i] * (1 + wave)).clamp(_wide, 21.6);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTRB(
+            left + i * (_wide + _apart),
+            _foot - tall,
+            left + i * (_wide + _apart) + _wide,
+            _foot,
+          ).deflate(stroke / 2),
+          const Radius.circular(1.5),
+        ),
+        pen,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(BarsIcon old) => old.color != color || old.play != play;
 }

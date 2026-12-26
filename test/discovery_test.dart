@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:photo_manager/photo_manager.dart';
@@ -131,6 +132,39 @@ void main() {
     },
   );
 
+  test('files read in pieces hash as they do whole', () async {
+    final dir = await Directory.systemTemp.createTemp('sift_hash');
+    for (final size in [0, 5, (1 << 21) - 1, 1 << 21, (1 << 22) + 7]) {
+      final data = Uint8List(size);
+      for (int i = 0; i < size; i += 97) {
+        data[i] = i;
+      }
+      final file = await File('${dir.path}/$size').writeAsBytes(data);
+      expect(await fileDigest(file.path), sha256.convert(data).toString());
+    }
+    await dir.delete(recursive: true);
+  });
+
+  test('a held worker leaves its file closed, then finishes', () async {
+    final dir = await Directory.systemTemp.createTemp('sift_hold');
+    final file = await File(
+      '${dir.path}/long',
+    ).writeAsBytes(Uint8List(40 << 20));
+    final worker = await ScanWorker.start();
+    bool done = false;
+    final work = worker.digest(file.path).whenComplete(() => done = true);
+    worker.hold();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(done, false);
+    // Windows refuses this while anything has the file open.
+    final moved = await file.rename('${dir.path}/moved');
+    await moved.rename(file.path);
+    worker.release();
+    expect(await work, await fileDigest(file.path));
+    worker.close();
+    await dir.delete(recursive: true);
+  });
+
   group('background warmup', () {
     final binding = TestWidgetsFlutterBinding.ensureInitialized();
     late Directory dir;
@@ -164,37 +198,129 @@ void main() {
 
     bool ready(Sift s) => !SmartMode.values.any(s.discovery.busy);
 
-    test('prepares every category, in order, and keeps the results', () async {
-      // More photos than the old 20-item cap, and two files of equal size.
+    test(
+      'prepares every category side by side and keeps the results',
+      () async {
+        // More photos than the old 20-item cap, and two files of equal size.
+        final items = [
+          for (int i = 0; i < 24; i++)
+            Shot(
+              i,
+              png,
+              i < 2 ? 3 : 100 + i,
+              log,
+              source: file,
+              screen: i >= 22,
+            ),
+        ];
+        final s = await open(items);
+        s.discovery.start();
+        await until(() => ready(s));
+        // Each file once for each thing there is to learn from it.
+        int times(String what) => log.where((e) => e == what).length;
+        expect((times('hash'), times('visual'), times('text')), (2, 24, 2));
+        // The two kinds of text and copies do not wait for all the previews.
+        expect(log.indexOf('text'), lessThan(12));
+        expect(log.indexOf('visual'), lessThan(6));
+        int found(SmartMode m) =>
+            s.discovery.groups[m]!.values.fold(0, (n, g) => n + g.length);
+        expect(found(SmartMode.blur), 24);
+        expect(found(SmartMode.similar), 24);
+        expect(found(SmartMode.screenshots), 2);
+        expect(found(SmartMode.duplicates), 2);
+        s.discovery.dispose();
+        await s.db.close();
+
+        log.clear();
+        final again = await open(items);
+        again.discovery.start();
+        await until(() => ready(again));
+        expect(log, isEmpty);
+        expect(again.discovery.groups[SmartMode.similar]!.values.single, items);
+        again.discovery.dispose();
+        await again.db.close();
+      },
+    );
+
+    test('a stuck category holds up none of the others', () async {
+      final gate = Completer<void>();
+      final clips = [Clip(1, file, gate: gate), Clip(2, file, gate: gate)];
+      final s = await open([
+        ...clips,
+        for (int i = 0; i < 10; i++) Shot(i, png, 100 + i, log, screen: i > 7),
+      ]);
+      final scan = s.discovery..start();
+      await until(
+        () =>
+            !scan.busy(SmartMode.blur) &&
+            !scan.busy(SmartMode.similar) &&
+            !scan.busy(SmartMode.screenshots),
+      );
+      expect(scan.busy(SmartMode.duplicates), true);
+      expect(scan.progress(SmartMode.duplicates), (done: 0, total: 2));
+      expect(scan.groups[SmartMode.duplicates], isEmpty);
+      // Waking it again and again starts nothing twice.
+      for (int i = 0; i < 5; i++) {
+        scan.wake();
+        s.notifyListeners();
+      }
+      gate.complete();
+      await until(() => ready(s));
+      expect(clips.map((c) => c.reads), [1, 1]);
+      expect(log.length, 12);
+      scan.dispose();
+      await s.db.close();
+    });
+
+    test('picks up where it stopped, and only reads what is new', () async {
       final items = [
-        for (int i = 0; i < 24; i++)
-          Shot(i, png, i < 2 ? 3 : 100 + i, log, source: file, screen: i >= 22),
+        for (int i = 0; i < 30; i++) Shot(i, png, 100 + i, log, screen: i > 27),
       ];
       final s = await open(items);
       s.discovery.start();
-      await until(() => ready(s));
-      expect(log, [
-        ...List.filled(2, 'hash'),
-        ...List.filled(24, 'visual'),
-        ...List.filled(2, 'text'),
-      ]);
-      int found(SmartMode m) =>
-          s.discovery.groups[m]!.values.fold(0, (n, g) => n + g.length);
-      expect(found(SmartMode.blur), 24);
-      expect(found(SmartMode.similar), 24);
-      expect(found(SmartMode.screenshots), 2);
-      expect(found(SmartMode.duplicates), 2);
+      await until(() => log.length > 8);
+      s.discovery.paused = true;
+      await until(() => !s.discovery.running);
+      final saved = await s.db.query('scans');
+      expect(saved, isNotEmpty);
       s.discovery.dispose();
       await s.db.close();
+      final before = log.length;
+      expect(before, lessThan(32));
 
+      // One has gone, one is new and one has changed in the meantime.
+      final next = [
+        Shot(40, png, 940, log),
+        Shot(1, png, 901, log),
+        ...items.skip(2),
+      ];
       log.clear();
-      final again = await open(items);
+      final again = await open(next);
       again.discovery.start();
       await until(() => ready(again));
-      expect(log, isEmpty);
-      expect(again.discovery.groups[SmartMode.similar]!.values.single, items);
+      // The two that differ, and whatever was not reached the first time.
+      expect(log.length, inInclusiveRange(2, 32 - before + 2 + 2));
+      await until(() => !again.discovery.running);
+      final kept = {
+        for (final row in await again.db.query('scans')) row['media'],
+      };
+      expect(kept, {for (final m in next) m.scanKey});
       again.discovery.dispose();
       await again.db.close();
+    });
+
+    test('screenshots are known before their text is read', () async {
+      final s = await open([
+        for (int i = 0; i < 6; i++) Shot(i, png, 100 + i, log, screen: i < 3),
+      ]);
+      s.discovery.touch();
+      s.discovery.start();
+      await until(() => s.discovery.screens.length == 3);
+      expect(log.where((e) => e == 'text'), isEmpty);
+      expect(s.discovery.busy(SmartMode.screenshots), true);
+      await until(() => ready(s));
+      s.discovery.dispose();
+      await s.db.close();
     });
 
     test('waits for sessions and yields to an opened category', () async {

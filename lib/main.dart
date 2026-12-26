@@ -12,7 +12,9 @@ import 'design.dart';
 import 'navigation.dart';
 import 'deck.dart';
 import 'store.dart';
+import 'review.dart';
 import 'session.dart';
+import 'statistics.dart';
 import 'browse.dart';
 import 'library.dart';
 import 'settings.dart';
@@ -64,8 +66,10 @@ class App extends ConsumerStatefulWidget {
 }
 
 class _AppState extends ConsumerState<App> {
+  static const tabs = ['/home', '/clean', '/library'];
   late final router = GoRouter(
     initialLocation: ref.read(siftProvider).flag('onboarded') ? '/home' : '/',
+    observers: [FromTop()],
     routes: [
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute(
@@ -91,7 +95,8 @@ class _AppState extends ConsumerState<App> {
               routes: [
                 GoRoute(
                   path: e.key,
-                  builder: (_, s) => Gate(child: e.value),
+                  builder: (_, s) =>
+                      Gate(child: TabTop(tabs.indexOf(e.key), child: e.value)),
                 ),
               ],
             ),
@@ -104,10 +109,21 @@ class _AppState extends ConsumerState<App> {
       ),
       GoRoute(
         path: '/months',
-        builder: (_, s) => MonthsPage(yearly: s.extra == true),
+        pageBuilder: (_, s) => SlidePage(
+          key: s.pageKey,
+          child: MonthsPage(yearly: s.extra == true),
+        ),
       ),
-      GoRoute(path: '/stats', builder: (_, s) => const StatsPage()),
-      GoRoute(path: '/pending', builder: (_, s) => const PendingPage()),
+      GoRoute(
+        path: '/stats',
+        pageBuilder: (_, s) =>
+            SlidePage(key: s.pageKey, child: const StatsPage()),
+      ),
+      GoRoute(
+        path: '/pending',
+        pageBuilder: (_, s) =>
+            SlidePage(key: s.pageKey, child: const PendingPage()),
+      ),
       GoRoute(
         path: '/session',
         pageBuilder: (context, s) =>
@@ -115,7 +131,8 @@ class _AppState extends ConsumerState<App> {
       ),
       GoRoute(
         path: '/smart',
-        builder: (_, s) => SmartPage(s.extra! as SmartMode),
+        pageBuilder: (_, s) =>
+            SlidePage(key: s.pageKey, child: SmartPage(s.extra! as SmartMode)),
       ),
     ],
   );
@@ -190,7 +207,14 @@ class _AppState extends ConsumerState<App> {
         // Screens without an app bar also need readable status icons.
         child: AnnotatedRegion<SystemUiOverlayStyle>(
           value: context.ink.overlay,
-          child: child!,
+          // A list still gliding is as much in use as one under a finger.
+          child: NotificationListener<ScrollUpdateNotification>(
+            onNotification: (_) {
+              ref.read(siftProvider).discovery.touch();
+              return false;
+            },
+            child: child!,
+          ),
         ),
       ),
     );
@@ -207,7 +231,13 @@ class _Shell extends ConsumerStatefulWidget {
 
 class _ShellState extends ConsumerState<_Shell>
     with SingleTickerProviderStateMixin {
-  late final tabs = TabMotion(this, index);
+  // A page goes back to its top once it is out of sight, however it was left,
+  // so that it is there from the first moment it comes into view again.
+  late final TabMotion tabs = TabMotion(this, index)
+    ..rested = () => toTop([
+      for (final MapEntry(key: tab, value: lists) in tabTops.entries)
+        if (tab != tabs.target) ...lists,
+    ]);
   // Runs while a second Back would leave the app.
   Timer? leaving;
   int get index => widget.shell.currentIndex;
@@ -239,6 +269,8 @@ class _ShellState extends ConsumerState<_Shell>
     if (changed || tabs.dragging) {
       tabs.glide(to, still: context.still, velocity: velocity);
     }
+    // The tab already open, or one caught before it was out of sight.
+    toTop(tabTops[to] ?? const {}, smooth: !context.still);
     if (changed) widget.shell.goBranch(to);
   }
 

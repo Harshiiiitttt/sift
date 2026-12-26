@@ -12,6 +12,7 @@ import 'discovery.dart';
 import 'gallery.dart';
 import 'icons.dart';
 import 'media.dart';
+import 'review.dart';
 import 'session.dart';
 import 'store.dart';
 import 'totals.dart';
@@ -87,10 +88,16 @@ class _SmartPageState extends ConsumerState<SmartPage> {
         for (final m in e.value) m.key: e.key,
     };
     sets = [
-      for (final e in scan.groups[mode]!.entries)
-        if (visibleMatches(s, e.value).toList() case final items
-            when items.length >= (paired ? 2 : 1))
-          _Set(e.key, paired ? leadFirst(s, items) : items),
+      if (mode != SmartMode.screenshots)
+        for (final e in scan.groups[mode]!.entries)
+          if (visibleMatches(s, e.value).toList() case final items
+              when items.length >= (paired ? 2 : 1))
+            _Set(e.key, paired ? leadFirst(s, items) : items),
+      // Every shot is there from the start, while their text is still read.
+      if (mode == SmartMode.screenshots)
+        if (visibleMatches(s, scan.screens).toList() case final items
+            when items.isNotEmpty)
+          _Set(mode.name, items),
     ];
     if (!paired && sets.isNotEmpty) {
       sets = [

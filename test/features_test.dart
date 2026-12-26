@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:sift/browse.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
@@ -13,6 +12,7 @@ import 'package:sift/library.dart';
 import 'package:sift/media.dart';
 import 'package:sift/session.dart';
 import 'package:sift/smart.dart' show visibleMatches;
+import 'package:sift/statistics.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -168,14 +168,14 @@ void main() {
     () async {
       expect(milestoneFor(99999999), 0);
       expect(milestoneFor(100000000), 100000000);
-      expect(milestoneFor(90000000000), 25000000000);
+      expect(milestoneFor(90000000000), 10000000000);
       expect(milestones.map(milestoneLabel), [
         '100 MB',
         '500 MB',
         '1 GB',
+        '2 GB',
         '5 GB',
         '10 GB',
-        '25 GB',
       ]);
       final items = [for (int i = 0; i < 4; i++) Item('$i', size: 60000000)];
       final s = await open(Albums(items));
@@ -387,10 +387,14 @@ void main() {
       await tester.tap(find.text('Recent'));
       await work(tester);
       expect(find.byType(SessionHistory), findsOneWidget);
-      expect(find.byType(MediaTile), findsNWidgets(3));
+      final shown = find.descendant(
+        of: find.byType(SessionHistory),
+        matching: find.byType(MediaTile),
+      );
+      expect(shown, findsNWidgets(3));
       await tester.tap(find.text('Marked'));
       await tester.pumpAndSettle();
-      expect(find.byType(MediaTile), findsOneWidget);
+      expect(shown, findsOneWidget);
       await tester.tap(find.byTooltip('Restore to kept'));
       await work(tester);
       expect(s.states[s.media[0].key], Decision.keep);

@@ -11,13 +11,14 @@ import 'package:photo_view/photo_view.dart';
 import 'package:sift/browse.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
+import 'package:sift/filters.dart';
 import 'package:sift/discovery.dart';
 import 'package:sift/effects.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/library.dart';
 import 'package:sift/main.dart';
 import 'package:sift/media.dart';
-import 'package:sift/session.dart';
+import 'package:sift/review.dart';
 import 'package:sift/smart.dart' show SmartPage;
 import 'package:sift/store.dart';
 import 'package:sift/totals.dart';
@@ -238,6 +239,10 @@ void main() {
       'Memes': m.sublist(12, 14),
       'Notes': m.sublist(14, 20),
     });
+    s.discovery.screens = [
+      for (final group in s.discovery.groups[SmartMode.screenshots]!.values)
+        ...group,
+    ];
   }
 
   for (final (ink, theme) in const [
@@ -304,7 +309,7 @@ void main() {
       await work(tester);
       await work(tester);
       expect(find.byType(PendingPage), findsOneWidget);
-      expect(find.text('Delete 5 items · 35.5 MB'), findsOneWidget);
+      expect(find.textContaining('Slide to delete 5'), findsOneWidget);
       expect(s.pending.length, 5);
       expect(s.deleted, 0);
       expect(tester.takeException(), isNull);
@@ -518,7 +523,8 @@ void main() {
       await show(tester, s, const PendingPage(), ink: ink);
       await work(tester);
       await capture(tester, 'review-$theme');
-      await tester.tap(find.textContaining('Delete 6 items'));
+      // The accessible way in asks before it deletes.
+      tester.widget<DeleteSlider>(find.byType(DeleteSlider)).onAsk();
       await work(tester);
       expect(find.byType(BottomSheet), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);
@@ -538,17 +544,13 @@ void main() {
       await show(
         tester,
         s,
-        Scaffold(
-          body: SafeArea(
-            child: DeletionStatus(
-              gone,
-              MediaTotals(gone),
-              null,
-              () {},
-              before: s.totalBytes,
-              total: 142600000,
-            ),
-          ),
+        DeletionStatus(
+          gone,
+          MediaTotals(gone),
+          null,
+          () {},
+          before: s.totalBytes,
+          total: 142600000,
         ),
         ink: ink,
       );
@@ -560,8 +562,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(find.text('42.6 MB'), findsOneWidget);
-      expect(find.text('−42.6 MB freed'), findsOneWidget);
-      expect(find.text('Next: 500 MB'), findsOneWidget);
+      expect(find.text('Next: Space Maker at 500 MB'), findsOneWidget);
       await capture(tester, 'freed-$theme-done');
       expect(tester.takeException(), isNull);
       await close(tester);
@@ -851,34 +852,38 @@ void main() {
     final s = await open(tester, gallery());
     await show(tester, s, const Scaffold(body: LibraryPage()));
     await work(tester);
-    List<String> pills() => [
-      for (final e in find.byType(FilterPill).evaluate())
-        (e.widget as FilterPill).label,
+    List<String> chips() => [
+      for (final e in find.byType(LibraryChip).evaluate())
+        (e.widget as LibraryChip).label,
     ];
-    String chosen() => tester
-        .widgetList<FilterPill>(find.byType(FilterPill))
-        .singleWhere((p) => p.selected)
-        .label;
-    final order = [for (final c in Collection.values) c.label];
-    expect(pills(), order);
+    List<String> chosen() => [
+      for (final p in tester.widgetList<LibraryChip>(find.byType(LibraryChip)))
+        if (p.selected) p.label,
+    ];
+    final order = [
+      'All',
+      for (final f in LibraryFilter.values) f.label,
+      'Albums',
+    ];
+    expect(chips(), order);
     for (final label in ['Videos', 'Reviewed']) {
-      final pill = find.widgetWithText(FilterPill, label);
-      await tester.ensureVisible(pill);
+      final chip = find.widgetWithText(LibraryChip, label);
+      await tester.ensureVisible(chip);
       await tester.pumpAndSettle();
-      await tester.tap(pill);
+      await tester.tap(chip);
       await work(tester);
-      expect(pills(), [
+      expect(chips(), [
         'All',
         label,
         ...order.where((e) => e != 'All' && e != label),
       ]);
-      expect(chosen(), label);
+      expect(chosen(), [label]);
       // Back at the left edge, with both in sight.
-      expect(tester.getTopLeft(find.widgetWithText(FilterPill, 'All')).dx, 20);
-      await tester.tap(pill);
+      expect(tester.getTopLeft(find.widgetWithText(LibraryChip, 'All')).dx, 20);
+      await tester.tap(chip);
       await work(tester);
-      expect(pills(), order);
-      expect(chosen(), 'All');
+      expect(chips(), order);
+      expect(chosen(), ['All']);
     }
     expect(tester.takeException(), isNull);
     await close(tester);

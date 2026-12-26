@@ -420,7 +420,7 @@ void main() {
               ),
             )
             .size,
-        17,
+        22,
       );
       // One row holds the label and the control.
       expect(
@@ -595,14 +595,18 @@ void main() {
       expect(s.pending.single, s.media.first);
       expect(selecting.value, false);
 
-      expect(labelled('Filter media'), findsNothing);
       await tester.tap(find.text('Photos'));
       await tester.pumpAndSettle();
       expect(find.text('79'), findsOneWidget);
+      // Kinds add up, so the first is let go to see the next alone.
+      await tester.tap(find.text('Photos'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Screenshots'));
       await tester.pumpAndSettle();
       expect(find.text('1'), findsOneWidget);
       expect(find.byType(MediaTile), findsOneWidget);
+      await tester.tap(find.text('Screenshots'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Videos'));
       await tester.pumpAndSettle();
       expect(
@@ -660,7 +664,14 @@ void main() {
       await tester.tap(find.text('Camera'));
       await work(tester);
       expect(find.text('2'), findsOneWidget);
-      expect(labelled('Filter media'), findsOneWidget);
+      // Filters look through the open album alone.
+      await tester.tap(find.text('Videos'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaTile).evaluate().length, lessThan(3));
+      expect(find.byTooltip('Albums'), findsOneWidget);
+      await tester.tap(find.text('Videos'));
+      await tester.pumpAndSettle();
+      expect(find.text('2'), findsOneWidget);
       expect(find.byTooltip('Albums'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester, s);

@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
+import 'badges.dart';
 import 'design.dart';
 import 'gallery.dart';
 import 'store.dart';
@@ -340,10 +341,7 @@ class SettingsPage extends ConsumerWidget {
               title: 'Default session',
               value: sizes[s.limit] ?? '${s.limit} items',
               open: () => _pick(context, s, 'limit', 'Default session size', {
-                for (final e in sizes.entries) ...{
-                  if (e.key == 50) 25: '25 items',
-                  e.key: e.value,
-                },
+                ...sizes,
               }, s.limit),
             ),
             _SettingsRow(
@@ -509,7 +507,7 @@ class _Impact extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
-    final next = milestones.firstWhere((m) => m > s.recovered, orElse: () => 0);
+    final next = s.nextMilestone ?? 0;
     final share = next == 0 ? 1.0 : (s.recovered / next).clamp(0.0, 1.0);
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
@@ -591,6 +589,9 @@ class _Impact extends StatelessWidget {
                   next == 0
                       ? 'All milestones reached'
                       : 'Next: ${milestoneLabel(next)}',
+                  semanticsLabel: next == 0
+                      ? null
+                      : 'Next: ${achievement(next).name}, ${milestoneLabel(next)}',
                   style: style(12.5, 600, c.lime).tabular,
                 ),
               ],

@@ -16,6 +16,7 @@ import 'package:sift/icons.dart';
 import 'package:sift/library.dart';
 import 'package:sift/media.dart';
 import 'package:sift/session.dart';
+import 'package:sift/statistics.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -376,7 +377,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('statistics bars grow in turn and open on tap ($name)', (
+    testWidgets('the activity line answers a tap and a drag ($name)', (
       tester,
     ) async {
       final now = DateTime.now();
@@ -388,8 +389,7 @@ void main() {
         ink: ink,
         before: (s) async {
           await s.decide({for (final m in s.media.take(9)) m: Decision.keep});
-          final last = DateTime(now.year, now.month - 1, 3);
-          s.activity[dayKey(last)] = 5;
+          s.activity[dayKey(DateTime(now.year, now.month - 1, 3))] = 5;
           await s.db.insert('removals', {
             'media': 'x',
             'bytes': 34000000,
@@ -398,26 +398,36 @@ void main() {
         },
       );
       await tester.pump(const Duration(milliseconds: 420));
-      await capture(tester, 'stats-$name-1');
-      // Tall enough to show what lies below the chart as well.
-      tester.view.physicalSize = const Size(390, 1300);
       await real(tester);
       await tester.pumpAndSettle();
-      final below = tester.getTopLeft(find.text('Previous sessions')).dy;
-      final title = _month(now);
+      // Nine of twelve, and the latest month to begin with.
+      expect(find.text('75%'), findsOneWidget);
+      expect(find.text('9 of 12 items'), findsOneWidget);
+      expect(find.text('9 reviewed'), findsOneWidget);
       await tester.tap(
         find.byWidgetPredicate(
           (w) =>
               w is Semantics &&
-              w.properties.label == '$title, 9 items reviewed',
+              w.properties.label == '${_month(now)}, 9 items reviewed',
         ),
+        // The line around it takes the tap.
+        warnIfMissed: false,
       );
+      await real(tester);
       await tester.pumpAndSettle();
-      expect(find.text('$title · 9 reviewed'), findsOneWidget);
       expect(find.textContaining('Active on 1 day'), findsOneWidget);
-      expect(find.text('1 item deleted · 34.0 MB'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('Previous sessions')).dy, below);
-      await capture(tester, 'stats-$name-2');
+      expect(find.textContaining('1 file deleted, 34.0 MB'), findsOneWidget);
+      final chart = tester.getRect(find.byType(MonthChart));
+      final hand = await tester.startGesture(
+        Offset(chart.right - 30, chart.top + 80),
+      );
+      await hand.moveBy(const Offset(-25, 0));
+      await hand.moveBy(Offset(-(chart.width - 66) / 5 + 10, 0));
+      await tester.pump();
+      await hand.up();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('5 reviewed'), findsOneWidget);
+      expect(find.textContaining('Nothing deleted.'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

@@ -14,6 +14,7 @@ import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/library.dart';
 import 'package:sift/media.dart';
+import 'package:sift/review.dart';
 import 'package:sift/session.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -287,7 +288,7 @@ void main() {
       await close(tester, s);
     });
 
-    testWidgets('review shows square tiles and one floating pill ($name)', (
+    testWidgets('review shows three columns over one slider ($name)', (
       tester,
     ) async {
       final s = await open(tester, [for (int i = 0; i < 12; i++) Item(i)]);
@@ -296,52 +297,19 @@ void main() {
       );
       await show(tester, s, const PendingPage(), ink: ink);
       await work(tester);
-      final tile = tester.getSize(find.byType(GridView));
-      final cell = (tile.width - 32 - 10) / 2;
-      final grid =
-          tester.widget<GridView>(find.byType(GridView)).gridDelegate
-              as SliverGridDelegateWithFixedCrossAxisCount;
-      expect(grid.childAspectRatio, 1);
-      // Inset inside its square cell while selected.
+      final cell = (tester.getSize(find.byType(GridView)).width - 44 - 14) / 3;
       final media = find.byType(MediaTile).first;
-      expect(tester.getRect(media).width, closeTo(cell * .95, .01));
-
-      List<BoxDecoration> marks(String tooltip) => tester
-          .widgetList<Container>(
-            find.descendant(
-              of: find.byTooltip(tooltip),
-              matching: find.byType(Container),
-            ),
-          )
-          .map((e) => e.decoration)
-          .whereType<BoxDecoration>()
-          .toList();
-      expect(marks('Deselect').first.color, Colors.white);
-      expect(
-        tester
-            .widgetList<DecoratedBox>(find.byType(DecoratedBox))
-            .map((e) => e.decoration)
-            .whereType<BoxDecoration>()
-            .where(
-              (d) =>
-                  d.border is Border &&
-                  (d.border! as Border).top.color.withValues(alpha: 1) ==
-                      ink.coral,
-            ),
-        isEmpty,
-      );
+      expect(tester.getRect(media).width, closeTo(cell, .01));
+      expect(tester.getRect(media).height, closeTo(cell * 1.42, .01));
       await tester.tap(find.byTooltip('Deselect').first);
       await tester.pumpAndSettle();
-      expect(tester.getRect(media).width, closeTo(cell, .01));
-      final ring = marks('Select').single;
-      expect(ring.color, isNot(Colors.white));
-      expect((ring.border! as Border).top.color, Colors.white);
-      expect(find.text('11 items'), findsOneWidget);
-      expect(find.text('11 photos'), findsOneWidget);
-      expect(find.text('Select all'), findsOneWidget);
-      expect(find.text('Delete 11 items · 77.0 MB'), findsOneWidget);
-      final button = tester.widget<FilledButton>(find.byType(FilledButton));
-      expect(button.style!.backgroundColor!.resolve({}), ink.danger);
+      // One that would stay steps back a little.
+      expect(tester.getRect(media).width, closeTo(cell * .965, .01));
+      expect(find.text('11 selected'), findsOneWidget);
+      expect(find.text('77.0 MB estimated'), findsOneWidget);
+      expect(find.byTooltip('Select all'), findsOneWidget);
+      expect(find.text('Slide to delete 11 photos'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
       expect(tester.takeException(), isNull);
       await capture(tester, 'redesign-review-$name');
       await close(tester, s);
@@ -367,10 +335,10 @@ void main() {
       final full = tester.getRect(find.byType(MediaTile).first).width;
       await tester.longPress(find.byType(MediaTile).first);
       await tester.pumpAndSettle();
-      expect(scale(), .93);
+      expect(scale(), .965);
       expect(
         tester.getRect(find.byType(MediaTile).first).width,
-        closeTo(full * .93, .01),
+        closeTo(full * .965, .01),
       );
       await capture(tester, 'redesign-library-$name');
       await close(tester, s);
@@ -392,7 +360,7 @@ void main() {
       }))!;
       await show(tester, s, const PendingPage(), text: text);
       await work(tester);
-      final label = find.textContaining('Delete 120 items');
+      final label = find.text('Slide to delete 120 items');
       expect(
         tester
             .renderObject<RenderParagraph>(
@@ -401,7 +369,6 @@ void main() {
             .didExceedMaxLines,
         false,
       );
-      expect(tester.getSize(find.byType(FilledButton)).height, lessThan(60));
       expect(tester.takeException(), isNull);
       await show(tester, s, SessionPage(r), text: text);
       await work(tester);

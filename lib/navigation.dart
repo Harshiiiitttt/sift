@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'design.dart';
+import 'icons.dart';
 
 // True while photos are being picked in the library, whose own actions then take
 // the bar's place.
@@ -12,6 +14,96 @@ final selecting = ValueNotifier<bool>(false);
 // What Back undoes inside a tab before it leaves it, by tab index. Each returns
 // whether there was anything to undo.
 final backSteps = <int, bool Function()>{};
+
+// What scrolls in each tab, by tab index. A tab always opens at its top.
+final tabTops = <int, Set<ScrollController>>{};
+
+// Takes lists back to their top, at once or in one smooth movement.
+void toTop(Iterable<ScrollController> lists, {bool smooth = false}) {
+  for (final list in lists) {
+    for (final at in list.positions.toList()) {
+      if (!at.hasPixels || !at.hasContentDimensions) continue;
+      final top = at.minScrollExtent;
+      if (at.pixels == top) continue;
+      if (!smooth) {
+        at.jumpTo(top);
+        continue;
+      }
+      // From far down only the last stretch is played. The rest would pass too
+      // quickly to be seen, and yet have every photo on the way loaded.
+      final near = top + 2.5 * at.viewportDimension;
+      if (at.pixels > near) at.jumpTo(near);
+      at.animateTo(top, duration: Motion.toTop, curve: Curves.easeOutCubic);
+    }
+  }
+}
+
+// Lends a tab's own list to [tabTops].
+class TabTop extends StatefulWidget {
+  const TabTop(this.tab, {super.key, required this.child});
+  final int tab;
+  final Widget child;
+  @override
+  State<TabTop> createState() => _TabTopState();
+}
+
+class _TabTopState extends State<TabTop> {
+  ScrollController? list;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final now = PrimaryScrollController.maybeOf(context);
+    if (now == list) return;
+    tabTops[widget.tab]?.remove(list);
+    if (now != null) (tabTops[widget.tab] ??= {}).add(now);
+    list = now;
+  }
+
+  @override
+  void dispose() {
+    tabTops[widget.tab]?.remove(list);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+// Has a page start from its top when the page above it leaves. This runs as
+// the leaving begins, so the page is already there in its first frame. Sheets,
+// dialogs and the photo viewer lie over a page without leaving it, and the
+// viewer's photo has to fly back to where it was.
+class FromTop extends NavigatorObserver {
+  void _uncover(Route<dynamic>? gone, Route<dynamic>? page) {
+    if (gone is! PageRoute || !gone.opaque || gone.fullscreenDialog) return;
+    if (page is! ModalRoute) return;
+    void rewind() {
+      final inside = page.subtreeContext;
+      final list = inside == null || !inside.mounted
+          ? null
+          : PrimaryScrollController.maybeOf(inside);
+      toTop([?list, for (final lists in tabTops.values) ...lists]);
+    }
+
+    // Pages the router takes away go while others are being built.
+    SchedulerBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks
+        ? SchedulerBinding.instance.addPostFrameCallback((_) => rewind())
+        : rewind();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _uncover(route, previousRoute);
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _uncover(route, previousRoute);
+  @override
+  void didStartUserGesture(
+    Route<dynamic> route,
+    Route<dynamic>? previousRoute,
+  ) => _uncover(route, previousRoute);
+}
 
 double navHeight(BuildContext context) =>
     math.max(56.0, 40 + MediaQuery.textScalerOf(context).scale(12)) + 12;
@@ -70,6 +162,8 @@ class TabMotion {
   // The tab last chosen, which the pill is on or on its way to.
   int target;
   bool dragging = false;
+  // Called once the pages have come to rest and only one is on screen.
+  VoidCallback? rested;
   double _stretchPhase = 0;
   List<int> _strip = _natural;
   double _viewFrom = 0, _viewTo = 0, _held = 0;
@@ -132,7 +226,9 @@ class TabMotion {
           )
         : position.animateWith(_Settle(x, index.toDouble(), velocity));
     run.then((_) {
-      if (!dragging && target == index) _strip = _natural;
+      if (dragging || target != index) return;
+      _strip = _natural;
+      rested?.call();
     });
   }
 
@@ -559,6 +655,75 @@ class _SettingsButtonState extends State<SettingsButton>
             painter: _TabGlyph(_TabGlyph.gear, theme.color!, 0, turn.value),
           );
         },
+      ),
+    ),
+  );
+}
+
+// Opens Statistics. The icon gives under the finger, then its columns ripple
+// while the page is already on its way in.
+class StatsButton extends StatefulWidget {
+  const StatsButton({super.key, required this.haptics, this.dot = false});
+  final bool haptics, dot;
+  @override
+  State<StatsButton> createState() => _StatsButtonState();
+}
+
+class _StatsButtonState extends State<StatsButton>
+    with SingleTickerProviderStateMixin {
+  late final play = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 460),
+    value: 1,
+  );
+  bool open = false, down = false;
+
+  void press(bool value) {
+    if (down != value) setState(() => down = value);
+  }
+
+  Future<void> tap() async {
+    // A second quick tap must not open it twice.
+    if (open) return;
+    open = true;
+    if (widget.haptics) HapticFeedback.selectionClick();
+    if (!context.still) play.forward(from: 0);
+    await context.push('/stats');
+    open = false;
+  }
+
+  @override
+  void dispose() {
+    play.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => press(true),
+    onPointerUp: (_) => press(false),
+    onPointerCancel: (_) => press(false),
+    child: RoundButton(
+      quiet: true,
+      tooltip: 'Statistics',
+      dot: widget.dot,
+      onPressed: tap,
+      icon: AnimatedScale(
+        scale: down && !context.still ? .84 : 1,
+        duration: context.time(down ? Motion.press : Motion.spring),
+        curve: down ? Curves.easeOut : Curves.easeOutBack,
+        child: RepaintBoundary(
+          child: AnimatedBuilder(
+            animation: play,
+            builder: (context, _) {
+              final theme = IconTheme.of(context);
+              return CustomPaint(
+                size: Size.square(theme.size!),
+                painter: BarsIcon(theme.color!, play.value),
+              );
+            },
+          ),
+        ),
       ),
     ),
   );

@@ -14,8 +14,7 @@ final siftProvider = ChangeNotifierProvider<Sift>(
   (ref) => throw StateError('Database not opened'),
 );
 const sizes = {
-  10: '10 items',
-  20: '20 items',
+  25: '25 items',
   50: '50 items',
   100: '100 items',
   0: 'Unlimited',
@@ -24,20 +23,18 @@ const sizes = {
 // How far a card travels before a swipe counts, as a share of its width.
 const sensitivities = {'relaxed': .36, 'balanced': .28, 'sensitive': .21};
 
+// Confirmed deletions, added up, that earn an achievement.
 const milestones = [
   100000000,
   500000000,
   1000000000,
+  2000000000,
   5000000000,
   10000000000,
-  25000000000,
 ];
 int milestoneFor(int freed) =>
     milestones.lastWhere((m) => m <= freed, orElse: () => 0);
 String milestoneLabel(int size) => bytes(size).replaceFirst('.0', '');
-
-// Freed space that earns a badge in Statistics.
-const badges = [100000000, 500000000, 1000000000];
 
 enum Decision { keep, trash, star }
 
@@ -134,6 +131,14 @@ class Sift extends ChangeNotifier {
   static Future<void> _upgrade4(Database db) =>
       db.execute('ALTER TABLE scans ADD COLUMN edge TEXT');
 
+  // Sizes the gallery could not give, so they are measured only once.
+  static Future<void> _upgrade5(Database db) async {
+    // Going back to an earlier version resets the number but not the table.
+    final columns = await db.rawQuery('PRAGMA table_info(scans)');
+    if (columns.any((c) => c['name'] == 'bytes')) return;
+    await db.execute('ALTER TABLE scans ADD COLUMN bytes INTEGER');
+  }
+
   final Gallery gallery;
   final prefs = <String, dynamic>{};
   final states = <String, Decision>{};
@@ -159,7 +164,13 @@ class Sift extends ChangeNotifier {
   Future<void> get indexReady => _indexing?.future ?? Future.value();
   bool get access => permission?.hasAccess == true;
   int get goal => prefs['goal'] ?? 20;
-  int get limit => prefs['limit'] ?? 20;
+  // The smaller sizes of earlier versions now mean the smallest one offered.
+  // A session already under way keeps the items it was started with.
+  int get limit => switch (prefs['limit']) {
+    0 => 0,
+    final int n when n >= 25 => n,
+    _ => 25,
+  };
   int get today => activity[dayKey(DateTime.now())] ?? 0;
   bool flag(String key, [bool fallback = false]) => prefs[key] ?? fallback;
   final _pending = <String, Media>{};
@@ -342,6 +353,27 @@ class Sift extends ChangeNotifier {
     return (done: done, total: total);
   }
 
+  // Everything from the last [days] a session could still offer, newest first.
+  // One day means today. The gallery is in that order, so only its start is
+  // looked at, and again only after a change.
+  final _recent = <int, (Object, List<Media>)>{};
+  List<Media> recent(int days) {
+    final now = DateTime.now();
+    final key = (version, dayKey(now));
+    if (_recent[days] case (final Object last, final items) when last == key) {
+      return items;
+    }
+    final since = days == 1
+        ? DateTime(now.year, now.month, now.day)
+        : now.subtract(Duration(days: days));
+    final items = [
+      for (final m in media.takeWhile((m) => !m.date.isBefore(since)))
+        if (isOpen(m)) m,
+    ];
+    _recent[days] = (key, items);
+    return items;
+  }
+
   List<Media> memoriesOn(DateTime now) {
     final key = '$revision/${dayKey(now)}';
     if (key != _anniversaryKey) {
@@ -362,12 +394,46 @@ class Sift extends ChangeNotifier {
 
   // Highest cleanup milestone so far, and the one passed by the last deletion.
   int get milestone => milestoneFor(recovered);
-  // Badges earned but not yet celebrated.
+  // When each achievement was earned, by size. One reached before this was kept
+  // has the day found in the deletion history, or null when there is none.
+  Map<String, dynamic> get _unlocks =>
+      prefs['achievements'] as Map<String, dynamic>? ?? const {};
+  // Once earned, an achievement is kept.
+  bool earned(int size) => size <= recovered || _unlocks.containsKey('$size');
+  int get earnedCount => milestones.where(earned).length;
+  int? get nextMilestone => milestones.where((m) => !earned(m)).firstOrNull;
+  DateTime? earnedOn(int size) =>
+      DateTime.tryParse(_unlocks['$size'] as String? ?? '');
+
+  // Records achievements earned before their dates were kept. The history says
+  // on which day the total passed each one, so nothing is made up.
+  Future<void> _backfill() async {
+    final missing = [
+      for (final m in milestones)
+        if (m <= recovered && !_unlocks.containsKey('$m')) m,
+    ];
+    if (missing.isEmpty) return;
+    final days = <int, String?>{for (final m in missing) m: null};
+    int total = 0;
+    for (final row in await db.query('removals', orderBy: 'day, rowid')) {
+      final before = total;
+      total += row['bytes'] as int;
+      for (final m in missing) {
+        if (before < m && total >= m) days[m] = row['day'] as String?;
+      }
+    }
+    await set('achievements', {
+      ..._unlocks,
+      for (final e in days.entries) '${e.key}': e.value,
+    });
+  }
+
+  // Achievements earned but not yet celebrated.
   List<int> get newBadges {
     final seen = prefs['badges'] as List? ?? const [];
     return [
-      for (final b in badges)
-        if (b <= recovered && !seen.contains(b)) b,
+      for (final m in milestones)
+        if (earned(m) && !seen.contains(m)) m,
     ];
   }
 
@@ -376,6 +442,19 @@ class Sift extends ChangeNotifier {
     {...(prefs['badges'] as List? ?? const []).cast<int>(), ...shown}.toList(),
   );
   int reached = 0;
+  // Every achievement the last deletion earned, the smallest first.
+  List<int> unlocked = const [];
+
+  // Something to stand for a past session: the first of its items still here.
+  Future<Media?> face(Round r) async {
+    for (final row in await db.rawQuery(
+      'SELECT media FROM events WHERE session=? ORDER BY id LIMIT 200',
+      [r.id],
+    )) {
+      if (byKey[row['media']] case final m?) return m;
+    }
+    return null;
+  }
 
   // Finished sessions keep only a count in memory, so read their decisions.
   Future<Map<String, Decision>> decisions(Round r) async => {
@@ -456,11 +535,12 @@ class Sift extends ChangeNotifier {
     final db = await (factory ?? databaseFactory).openDatabase(
       path ?? inMemoryDatabasePath,
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onUpgrade: (db, old, version) async {
           if (old < 2) await Catalog.create(db);
           if (old < 3) await _upgrade3(db);
           if (old < 4) await _upgrade4(db);
+          if (old < 5) await _upgrade5(db);
         },
         onCreate: (db, _) async {
           await db.execute(
@@ -482,6 +562,7 @@ class Sift extends ChangeNotifier {
           await Catalog.create(db);
           await _upgrade3(db);
           await _upgrade4(db);
+          await _upgrade5(db);
         },
       ),
     );
@@ -491,6 +572,11 @@ class Sift extends ChangeNotifier {
     }
     model._loadShield();
     await model._history();
+    try {
+      await model._backfill();
+    } catch (_) {
+      // Tried again next time. What was earned still counts.
+    }
     return model;
   }
 
@@ -861,13 +947,16 @@ class Sift extends ChangeNotifier {
   Future<int> deleteSelected(
     Set<String> selection, {
     void Function(List<Media>)? onConfirmed,
+    // The gallery has answered for the last time, before it is read again.
+    VoidCallback? onSettled,
   }) async {
     if (deleting || loading) return 0;
     final chosen = pending.where((m) => selection.contains(m.key)).toList();
     if (chosen.isEmpty) return 0;
     deleting = true;
     reached = 0;
-    final previous = milestone;
+    unlocked = const [];
+    final previous = recovered;
     notifyListeners();
     int count = 0;
     try {
@@ -901,10 +990,19 @@ class Sift extends ChangeNotifier {
     } finally {
       deleting = false;
       _again = false;
-      if (milestone > previous) {
+      unlocked = [
+        for (final m in milestones)
+          if (previous < m && m <= recovered && !_unlocks.containsKey('$m')) m,
+      ];
+      if (unlocked.isNotEmpty) {
         reached = milestone;
+        final now = DateTime.now().toIso8601String();
         try {
           await set('milestone', reached);
+          await set('achievements', {
+            ..._unlocks,
+            for (final m in unlocked) '$m': now,
+          });
         } catch (_) {
           // Recalculated from the deletion history next time.
         }
@@ -917,6 +1015,7 @@ class Sift extends ChangeNotifier {
             .toList(),
       );
       notifyListeners();
+      onSettled?.call();
       await refresh();
     }
     return count;
@@ -934,7 +1033,7 @@ class Sift extends ChangeNotifier {
     ]) {
       batch.delete(table);
     }
-    const earned = ['milestone', 'badges', 'session'];
+    const earned = ['milestone', 'badges', 'achievements', 'session'];
     for (final name in earned) {
       batch.delete('prefs', where: 'name=?', whereArgs: [name]);
     }
@@ -947,6 +1046,7 @@ class Sift extends ChangeNotifier {
     _index(media);
     earned.forEach(prefs.remove);
     recovered = deleted = photos = reached = 0;
+    unlocked = const [];
     notifyListeners();
   }
 }

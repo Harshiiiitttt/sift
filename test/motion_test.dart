@@ -7,6 +7,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
 import 'package:sift/media.dart';
+import 'package:sift/review.dart';
 import 'package:sift/session.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -159,7 +160,11 @@ void main() {
       );
       await show(tester, s, const PendingPage(), still: still, ink: ink);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Delete 4 items'), findsOneWidget);
+      expect(find.textContaining('Slide to delete 4'), findsOneWidget);
+      // Offered on a photo once it is no longer selected.
+      expect(find.byTooltip('Restore to kept'), findsNothing);
+      await tester.tap(find.byTooltip('Deselect').first);
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Restore to kept').first);
       await tester.pump();
       if (!still) {
@@ -171,14 +176,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.pending.length, 3);
       expect(s.marked.size, 9000000);
-      expect(find.textContaining('Delete 3 items'), findsOneWidget);
+      expect(find.textContaining('Slide to delete 3'), findsOneWidget);
       await tester.tap(find.text('Undo'));
       await work(tester);
       await tester.pumpAndSettle();
       expect(s.pending.length, 4);
       expect(s.marked.size, 10000000);
-      expect(find.textContaining('Delete 4 items'), findsOneWidget);
-      expect(find.byTooltip('Deselect'), findsNWidgets(4));
+      // Back as it was: waiting, and not selected.
+      expect(find.textContaining('Slide to delete 3'), findsOneWidget);
+      expect(find.byTooltip('Deselect'), findsNWidgets(3));
+      expect(find.byTooltip('Select'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester, s);
     });
@@ -203,6 +210,8 @@ void main() {
       ),
     );
     await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Deselect'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Restore to kept'));
     await tester.pump(const Duration(milliseconds: 20));

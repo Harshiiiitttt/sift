@@ -1,17 +1,30 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'design.dart';
 
 // While the handle is moving, rows fly past too fast to see. This keeps their
 // photos from loading until it slows down.
 class ScrubPhysics extends ScrollPhysics {
-  const ScrubPhysics(this.moving, {super.parent});
+  const ScrubPhysics(this.moving, {this.held, super.parent});
   // Time since the handle last moved.
   final Stopwatch moving;
+  // Whether another gesture, such as a pinch, has the grid.
+  final ValueGetter<bool>? held;
+  @override
+  double applyPhysicsToUserOffset(ScrollMetrics position, double offset) =>
+      held?.call() ?? false
+      ? 0
+      : super.applyPhysicsToUserOffset(position, offset);
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) => held?.call() ?? false
+      ? null
+      : super.createBallisticSimulation(position, velocity);
   @override
   ScrubPhysics applyTo(ScrollPhysics? ancestor) =>
-      ScrubPhysics(moving, parent: buildParent(ancestor));
+      ScrubPhysics(moving, held: held, parent: buildParent(ancestor));
   @override
   bool recommendDeferredLoading(
     double velocity,
@@ -171,8 +184,8 @@ class _DateScrubberState extends State<DateScrubber> {
                       ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 15,
-                          vertical: 10,
+                          horizontal: 14,
+                          vertical: 8,
                         ),
                         child: ListenableBuilder(
                           listenable: dragging
@@ -180,7 +193,7 @@ class _DateScrubberState extends State<DateScrubber> {
                               : const AlwaysStoppedAnimation(0),
                           builder: (_, _) => Text(
                             place(box.maxWidth),
-                            style: style(14, 650, c.text),
+                            style: style(13, 600, c.text).tabular,
                           ),
                         ),
                       ),
@@ -205,21 +218,22 @@ class _DateScrubberState extends State<DateScrubber> {
                   if (dragging) end();
                 },
                 child: SizedBox(
-                  width: 38,
+                  width: 44,
                   height: size,
-                  child: Center(
+                  child: Align(
+                    alignment: const Alignment(.8, 0),
                     child: AnimatedContainer(
                       duration: context.time(Motion.badge),
-                      width: dragging ? 26 : 20,
-                      height: 42,
+                      width: dragging ? 8 : 6,
+                      height: 44,
                       decoration: BoxDecoration(
-                        color: dragging ? c.lime : c.scrim,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Icon(
-                        LucideIcons.chevronsUpDown,
-                        size: 15,
-                        color: dragging ? c.contrast : c.onMedia.text,
+                        color: c.lime,
+                        borderRadius: BorderRadius.circular(4),
+                        // Keeps the thumb visible over any photo.
+                        border: Border.all(
+                          color: c.bg,
+                          strokeAlign: BorderSide.strokeAlignOutside,
+                        ),
                       ),
                     ),
                   ),

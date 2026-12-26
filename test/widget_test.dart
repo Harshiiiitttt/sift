@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:sift/analysis.dart';
@@ -231,6 +232,66 @@ void main() {
     await tester.pump();
     expect(taps, [2]);
   });
+  for (final still in [false, true]) {
+    testWidgets('every tab plays its own icon and rests (still: $still)', (
+      tester,
+    ) async {
+      final taps = <int>[];
+      Widget bar(int index) => MaterialApp(
+        theme: InkSet.light.theme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: still),
+          child: child!,
+        ),
+        home: Scaffold(
+          bottomNavigationBar: SiftNav(index: index, select: taps.add),
+        ),
+      );
+      Future<Uint8List> pixels() async => (await tester.runAsync(() async {
+        final box = tester.renderObject<RenderRepaintBoundary>(
+          find
+              .ancestor(
+                of: find.byType(SiftNav),
+                matching: find.byType(RepaintBoundary),
+              )
+              .first,
+        );
+        final image = await box.toImage();
+        final data = await image.toByteData();
+        image.dispose();
+        return data!.buffer.asUint8List();
+      }))!;
+      await tester.pumpWidget(bar(0));
+      final home = await pixels();
+      for (final next in [1, 2, 0]) {
+        await tester.pumpWidget(bar(next));
+        await tester.pump();
+        if (still) {
+          expect(find.byKey(const ValueKey('trail')), findsNothing);
+          final now = await pixels();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(await pixels(), now);
+          continue;
+        }
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byKey(const ValueKey('pill')), findsOneWidget);
+        expect(find.byKey(const ValueKey('trail')), findsOneWidget);
+        // The pill has landed, and the icon is still finishing.
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.byKey(const ValueKey('trail')), findsNothing);
+        expect(tester.hasRunningAnimations, true);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.hasRunningAnimations, false);
+      }
+      // Back where it began, down to the pixel.
+      expect(await pixels(), home);
+      for (final (i, name) in ['Home', 'Clean', 'Library'].indexed) {
+        await tester.tap(find.text(name));
+        expect(taps.last, i);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final still in [false, true]) {
     testWidgets('the next card springs into place (reduce motion: $still)', (
       tester,

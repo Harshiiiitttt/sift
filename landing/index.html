@@ -1,0 +1,1726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sift — Sort thousands of photos in minutes</title>
+  <style>
+    @font-face {
+      font-family: 'SiftInter';
+      src: url('../assets/Inter.ttf') format('truetype');
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    :root {
+      --bg: #f7f8f4;
+      --surface: #ffffff;
+      --soft: #eceee8;
+      --line: #dfe3da;
+      --card-line: rgba(23, 26, 22, 0.08);
+      --text: #171a16;
+      --muted: #5e635b;
+      --accent: #426b2f;
+      --accent-soft: #e4ede0;
+      --accent-ink: #ffffff;
+      --sand: #c5b48a;
+      --danger: #c13232;
+      --danger-soft: #f5e5e5;
+      --danger-ink: #ffffff;
+      --gold: #c68a1a;
+      --gold-soft: #f8eed8;
+      --trail: rgba(98, 102, 95, 0.16);
+      --shadow-sm: 0 2px 8px rgba(23, 26, 22, 0.05);
+      --shadow-md: 0 16px 42px rgba(23, 26, 22, 0.10), 0 3px 10px rgba(23, 26, 22, 0.05);
+      --shadow-lg: 0 28px 68px rgba(23, 26, 22, 0.14), 0 6px 18px rgba(23, 26, 22, 0.06);
+      --hatch: repeating-linear-gradient(-45deg, rgba(66,107,47,0.22) 0px, rgba(66,107,47,0.22) 3px, transparent 3px, transparent 7px);
+      --hatch-border: rgba(66,107,47,0.52);
+      --tile-frame: #e6e9e1;
+      --nav-glass: rgba(247, 248, 244, 0.88);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #101010;
+      --surface: #171717;
+      --soft: #1f1f1f;
+      --line: #262626;
+      --card-line: rgba(255, 255, 255, 0.09);
+      --text: #f5f5f5;
+      --muted: #9a9a9a;
+      --accent: #c5f4a5;
+      --accent-soft: #1e2a1a;
+      --accent-ink: #101010;
+      --sand: #7f7354;
+      --danger: #e25555;
+      --danger-soft: #2c1919;
+      --danger-ink: #ffffff;
+      --gold: #f4c76b;
+      --gold-soft: #2b2416;
+      --trail: rgba(160, 160, 160, 0.17);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.30);
+      --shadow-md: 0 20px 48px rgba(0, 0, 0, 0.44), 0 4px 12px rgba(0, 0, 0, 0.22);
+      --shadow-lg: 0 32px 72px rgba(0, 0, 0, 0.56), 0 8px 20px rgba(0, 0, 0, 0.30);
+      --hatch: repeating-linear-gradient(-45deg, rgba(197,244,165,0.24) 0px, rgba(197,244,165,0.24) 3px, transparent 3px, transparent 7px);
+      --hatch-border: rgba(197,244,165,0.50);
+      --tile-frame: #202020;
+      --nav-glass: rgba(16, 16, 16, 0.86);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'SiftInter', Inter, system-ui, -apple-system, sans-serif;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+      overflow-x: clip;
+      transition: background-color 220ms ease, color 220ms ease;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; color: inherit; border: none; background: none; cursor: pointer; }
+    button:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 28px;
+    }
+
+    /* Sticky Quiet Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--nav-glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+      transition: background-color 220ms ease, border-color 220ms ease;
+    }
+    .hdr-in {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+    .hdr-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .hdr-links a:hover { color: var(--text); }
+    .hdr-acts { display: flex; align-items: center; gap: 10px; }
+    .icon-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 999px;
+      background: var(--soft);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text);
+      transition: transform 140ms ease, background-color 180ms ease;
+    }
+    .icon-btn:active { transform: scale(0.94); }
+    .btn-primary {
+      height: 40px;
+      padding: 0 18px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 140ms ease, opacity 160ms ease;
+      white-space: nowrap;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-primary:active { transform: scale(0.97); }
+    .btn-lg { height: 48px; padding: 0 24px; font-size: 15px; }
+    .btn-soft {
+      height: 48px;
+      padding: 0 22px;
+      border-radius: 999px;
+      background: var(--soft);
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 140ms ease, background-color 180ms ease;
+      white-space: nowrap;
+    }
+    .btn-soft:active { transform: scale(0.97); }
+
+    /* Hero Section — Interactive Asymmetric Split */
+    .hero {
+      padding: 64px 28px 88px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      gap: 56px;
+      align-items: center;
+    }
+    .hero-copy { max-width: 540px; }
+    .hero-title {
+      font-size: clamp(40px, 5.2vw, 62px);
+      font-weight: 650;
+      letter-spacing: -0.042em;
+      line-height: 1.04;
+      color: var(--text);
+    }
+    .hero-lead {
+      margin-top: 20px;
+      font-size: clamp(16.5px, 1.45vw, 18.5px);
+      line-height: 1.55;
+      color: var(--muted);
+      max-width: 480px;
+    }
+    .hero-ctas {
+      margin-top: 30px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    /* Live Reactive Storage Pulse */
+    .pulse {
+      margin-top: 44px;
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      max-width: 440px;
+    }
+    .pulse-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .pulse-gb {
+      font-size: 32px;
+      font-weight: 650;
+      letter-spacing: -0.04em;
+      line-height: 1;
+    }
+    .pulse-badge {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: var(--danger-soft);
+      color: var(--danger);
+      font-size: 12px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      opacity: 0;
+      transform: translateY(3px);
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+    .pulse-badge.show { opacity: 1; transform: translateY(0); }
+    .pulse-bar {
+      height: 6px;
+      margin-top: 12px;
+      border-radius: 999px;
+      background: var(--soft);
+      display: flex;
+      gap: 3px;
+      overflow: hidden;
+    }
+    .pb-seg {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pb-photos { background: var(--accent); width: 58%; }
+    .pb-videos { background: var(--sand); width: 32%; }
+    .pb-marked { background: var(--danger); width: 0%; }
+    .pulse-meta {
+      margin-top: 9px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* Interactive Swipe Deck Stage */
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    .deck-shell {
+      width: 344px;
+      height: 540px;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    .deck-top {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .deck-meter {
+      flex: 1;
+      height: 3px;
+      border-radius: 99px;
+      background: var(--soft);
+      margin: 0 12px;
+      overflow: hidden;
+    }
+    .deck-meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 99px;
+      background: var(--accent);
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .deck-stack {
+      width: 288px;
+      height: 388px;
+      position: relative;
+      margin: 8px 0;
+    }
+    .card {
+      position: absolute;
+      inset: 0;
+      border-radius: 24px;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--card-line);
+      box-shadow: var(--shadow-lg);
+      transform-origin: 50% 85%;
+      will-change: transform, opacity;
+      cursor: grab;
+    }
+    .card:active { cursor: grabbing; }
+    .card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      pointer-events: none;
+    }
+    .card-stamp {
+      position: absolute;
+      top: 18px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 4;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.18);
+    }
+    .stamp-del { left: 16px; background: var(--danger); color: #fff; }
+    .stamp-keep { right: 16px; background: var(--accent); color: var(--accent-ink); }
+    .stamp-fav {
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--gold);
+      color: #17140c;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .card-meta-bar {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 14px;
+      background: rgba(14, 16, 14, 0.62);
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 550;
+      pointer-events: none;
+      backdrop-filter: blur(8px);
+    }
+    .card-fav-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 24px;
+      border: 3px solid var(--gold);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .card-fav-bloom {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 84px;
+      height: 84px;
+      margin: -42px 0 0 -42px;
+      border-radius: 999px;
+      background: var(--gold);
+      color: #17140c;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transform: scale(0.5);
+      pointer-events: none;
+      z-index: 6;
+    }
+
+    .deck-empty {
+      position: absolute;
+      inset: 0;
+      border-radius: 24px;
+      background: var(--surface);
+      border: 1px dashed var(--line);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      gap: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 280ms ease;
+    }
+    .deck-empty.show { opacity: 1; pointer-events: auto; }
+    .deck-empty h3 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+    .deck-empty p { font-size: 13.5px; color: var(--muted); }
+
+    /* Magnetic Circle Actions */
+    .deck-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding-top: 6px;
+    }
+    .act-circ {
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--card-line);
+      box-shadow: var(--shadow-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+      will-change: transform;
+    }
+    .act-sm { width: 46px; height: 46px; color: var(--text); }
+    .act-lg { width: 58px; height: 58px; }
+    .act-del { color: var(--danger); }
+    .act-del:hover { background: var(--danger-soft); border-color: transparent; }
+    .act-keep { color: var(--accent); }
+    .act-keep:hover { background: var(--accent-soft); border-color: transparent; }
+    .act-fav { color: var(--gold); }
+    .act-fav:hover { background: var(--gold-soft); border-color: transparent; }
+    .act-sm:disabled { opacity: 0.35; cursor: default; }
+
+    .deck-hint {
+      font-size: 12.5px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Section Spacing */
+    .band {
+      padding: 88px 0;
+      border-top: 1px solid var(--line);
+    }
+    .band-head {
+      max-width: 600px;
+      margin-bottom: 44px;
+    }
+    .band-title {
+      font-size: clamp(28px, 3.6vw, 42px);
+      font-weight: 650;
+      letter-spacing: -0.036em;
+      line-height: 1.1;
+    }
+    .band-lead {
+      margin-top: 12px;
+      font-size: 16.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    /* Section 2: Interactive SiftNav Motion Lab */
+    .nav-lab {
+      background: var(--surface);
+      border: 1px solid var(--card-line);
+      border-radius: 28px;
+      padding: 44px 36px;
+      box-shadow: var(--shadow-md);
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .nav-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      padding: 30px 16px;
+      border-radius: 22px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+    }
+    .sift-nav {
+      width: min(100%, 460px);
+      height: 82px;
+      padding: 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--card-line);
+      box-shadow: var(--shadow-md);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      position: relative;
+    }
+    .trail-pill, .lead-pill {
+      position: absolute;
+      border-radius: 999px;
+      pointer-events: none;
+    }
+    .trail-pill { background: var(--trail); z-index: 1; opacity: 0; }
+    .lead-pill { background: var(--accent); z-index: 2; }
+    .nav-tab {
+      position: relative;
+      z-index: 3;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .nav-tab svg { width: 27px; height: 27px; overflow: visible; }
+    .nav-note-box { padding-right: 12px; }
+    .nav-note-title {
+      font-size: 24px;
+      font-weight: 650;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .nav-note-desc {
+      margin-top: 10px;
+      font-size: 15.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .nav-note-spec {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text);
+    }
+    .nav-caption {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Section 3: Interactive Smart Clean + Freed Sandbox */
+    .sandbox {
+      background: var(--surface);
+      border: 1px solid var(--card-line);
+      border-radius: 28px;
+      padding: 36px;
+      box-shadow: var(--shadow-md);
+      display: grid;
+      grid-template-columns: 1.12fr 0.88fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .sb-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .sb-seg {
+      height: 36px;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--soft);
+      display: inline-grid;
+      grid-template-columns: auto auto;
+      gap: 2px;
+    }
+    .sb-seg button {
+      padding: 0 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--muted);
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    .sb-seg button.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .sb-acts { display: inline-flex; align-items: center; gap: 8px; }
+    .chip-act {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 999px;
+      background: var(--soft);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+    .chip-act.on { background: var(--danger-soft); color: var(--danger); }
+
+    .sb-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      min-height: 210px;
+    }
+    .sb-slot {
+      aspect-ratio: 4 / 4.4;
+      border-radius: 16px;
+      background: var(--tile-frame);
+      position: relative;
+      overflow: hidden;
+    }
+    .sb-tile {
+      width: 100%;
+      height: 100%;
+      border-radius: 15px;
+      overflow: hidden;
+      position: relative;
+      cursor: pointer;
+      border: 1px solid var(--card-line);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease, filter 320ms ease;
+    }
+    .sb-tile.marked { transform: scale(0.94); }
+    .sb-tile.dissolve {
+      opacity: 0;
+      transform: translateY(16px) scale(0.76);
+      filter: saturate(0.2);
+    }
+    .sb-tile img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+    .sb-chk {
+      position: absolute;
+      top: 9px;
+      right: 9px;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      border: 1.8px solid rgba(255,255,255,0.92);
+      background: rgba(14,16,14,0.22);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #171a16;
+      transition: background-color 160ms ease, border-color 160ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .sb-tile.marked .sb-chk {
+      background: #ffffff;
+      border-color: #ffffff;
+      transform: scale(1.06);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.28);
+    }
+    .sb-chk svg { opacity: 0; transition: opacity 140ms ease; }
+    .sb-tile.marked .sb-chk svg { opacity: 1; }
+    .sb-tag {
+      position: absolute;
+      left: 9px;
+      bottom: 9px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(14,16,14,0.72);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .sb-bar {
+      margin-top: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .sb-info { font-size: 13.5px; color: var(--muted); }
+    .sb-info strong { color: var(--text); font-weight: 650; }
+    .btn-danger {
+      height: 44px;
+      padding: 0 20px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: var(--danger-ink);
+      font-size: 14px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 10px 24px rgba(193,50,50,0.24);
+      transition: transform 140ms ease, opacity 160ms ease;
+    }
+    .btn-danger:disabled { opacity: 0.4; cursor: default; box-shadow: none; }
+    .btn-danger:active:not(:disabled) { transform: scale(0.96); }
+
+    /* Live Freed Reveal Readout */
+    .freed-panel {
+      border-radius: 22px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 30px 28px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      min-height: 316px;
+      justify-content: center;
+    }
+    .freed-emblem {
+      width: 64px;
+      height: 64px;
+      margin: -4px 0 10px -4px;
+      color: var(--accent);
+    }
+    .freed-kicker { font-size: 13px; font-weight: 600; color: var(--muted); }
+    .odo-row {
+      display: flex;
+      align-items: baseline;
+      height: 52px;
+      margin-top: 2px;
+    }
+    .odo-drums {
+      display: inline-flex;
+      height: 52px;
+      overflow: hidden;
+      font-size: 46px;
+      font-weight: 650;
+      letter-spacing: -0.04em;
+      -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+      mask-image: linear-gradient(180deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+    }
+    .odo-col { height: 52px; width: 28px; overflow: hidden; }
+    .odo-strip { display: flex; flex-direction: column; will-change: transform; }
+    .odo-strip span { height: 52px; line-height: 52px; text-align: center; }
+    .odo-dot { font-size: 46px; font-weight: 650; line-height: 52px; width: 13px; text-align: center; }
+    .odo-unit { font-size: 28px; font-weight: 600; margin-left: 7px; letter-spacing: -0.02em; }
+    .freed-sub { margin-top: 4px; font-size: 13.5px; color: var(--muted); }
+    .reclaim-wrap { width: 100%; margin-top: 24px; }
+    .reclaim-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-bottom: 7px;
+      color: var(--muted);
+      font-weight: 550;
+    }
+    .reclaim-meta strong { color: var(--accent); font-weight: 650; }
+    .reclaim-track {
+      width: 100%;
+      height: 16px;
+      border-radius: 999px;
+      background: var(--soft);
+      padding: 2px;
+      display: flex;
+      gap: 2px;
+      overflow: hidden;
+    }
+    .rk-keep { height: 100%; width: 68%; background: var(--accent); border-radius: 999px 3px 3px 999px; }
+    .rk-del { height: 100%; width: 20%; background: var(--danger); border-radius: 3px; }
+    .rk-poc {
+      height: 100%;
+      width: 0%;
+      border-radius: 3px 999px 999px 3px;
+      background: var(--hatch);
+      border: 1px dashed var(--hatch-border);
+      opacity: 0;
+    }
+
+    /* Section 4: Privacy Ledger */
+    .privacy-grid {
+      display: grid;
+      grid-template-columns: 0.9fr 1.1fr;
+      gap: 56px;
+      align-items: start;
+    }
+    .ledger {
+      border-top: 1px solid var(--line);
+    }
+    .ledger-row {
+      padding: 22px 0;
+      border-bottom: 1px solid var(--line);
+      display: grid;
+      grid-template-columns: 190px 1fr;
+      gap: 20px;
+      align-items: baseline;
+    }
+    .ledger-k { font-size: 15.5px; font-weight: 650; letter-spacing: -0.015em; }
+    .ledger-v { font-size: 15px; color: var(--muted); line-height: 1.5; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 40px 0 56px;
+    }
+    .foot-in {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .foot-links { display: flex; align-items: center; gap: 22px; }
+    .foot-links a:hover, .foot-links button:hover { color: var(--text); }
+
+    @media (max-width: 960px) {
+      .hero, .nav-lab, .sandbox, .privacy-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero { padding: 40px 28px 64px; gap: 44px; }
+      .ledger-row { grid-template-columns: 1fr; gap: 6px; }
+      .hdr-links { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container hdr-in">
+      <a href="#top" class="brand" aria-label="Sift home">
+        <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="7.2" y="3.5" width="16.3" height="6.2" rx="3.1" fill="var(--accent)"/>
+          <rect x="4" y="10.9" width="20" height="6.2" rx="3.1" transform="rotate(14 14 14)" fill="var(--accent)"/>
+          <rect x="4.5" y="18.3" width="16.3" height="6.2" rx="3.1" fill="var(--accent)"/>
+        </svg>
+        <span>Sift</span>
+      </a>
+
+      <nav class="hdr-links" aria-label="Sections">
+        <a href="#try">Try the deck</a>
+        <a href="#nav-demo">Navigation</a>
+        <a href="#smart">Smart clean</a>
+        <a href="#privacy">Privacy</a>
+      </nav>
+
+      <div class="hdr-acts">
+        <button class="icon-btn" id="themeBtn" aria-label="Toggle light and dark theme" title="Toggle theme"></button>
+        <a href="#download" class="btn-primary">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero + Interactive Swipe Deck -->
+    <section class="container hero" id="try">
+      <div class="hero-copy">
+        <h1 class="hero-title">Sort thousands of photos in minutes.</h1>
+        <p class="hero-lead">Sift runs completely on your phone. Swipe away screenshots, blurry shots, and exact duplicates without uploading a single pixel.</p>
+        <div class="hero-ctas">
+          <a href="#download" class="btn-primary btn-lg">Download for Android</a>
+          <a href="#smart" class="btn-soft btn-lg">See Smart clean</a>
+        </div>
+
+        <div class="pulse" aria-live="polite">
+          <div class="pulse-top">
+            <span class="pulse-gb" id="pulseGb">42.84 GB</span>
+            <span class="pulse-badge" id="pulseBadge">
+              <span id="pulseTrash"></span>
+              <span id="pulseMarkedTxt">0 marked · 0 MB</span>
+            </span>
+          </div>
+          <div class="pulse-bar">
+            <div class="pb-seg pb-photos" id="pbPhotos"></div>
+            <div class="pb-seg pb-videos" id="pbVideos"></div>
+            <div class="pb-seg pb-marked" id="pbMarked"></div>
+          </div>
+          <div class="pulse-meta">
+            <span>8,251 photos · 714 videos</span>
+            <span id="pulseDeckStat">0 of 6 sorted in preview</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-col">
+        <div class="deck-shell">
+          <div class="deck-top">
+            <span id="deckCounter">1 / 6</span>
+            <div class="deck-meter"><div class="deck-meter-fill" id="deckMeter"></div></div>
+            <span id="deckFavCount">0 starred</span>
+          </div>
+
+          <div class="deck-stack" id="deckStack">
+            <div class="deck-empty" id="deckEmpty">
+              <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><path d="m8.5 12.5 2.4 2.4 4.8-5.2"/>
+              </svg>
+              <h3>All sifted</h3>
+              <p id="deckSummary">You sorted all 6 sample items.</p>
+              <button class="btn-primary" id="resetDeckBtn">Replay deck</button>
+            </div>
+          </div>
+
+          <div class="deck-actions">
+            <button class="act-circ act-sm" id="btnUndo" aria-label="Undo last swipe" title="Undo (Z)" disabled></button>
+            <button class="act-circ act-lg act-del" id="btnDel" aria-label="Delete photo" title="Delete (Left arrow)"></button>
+            <button class="act-circ act-lg act-keep" id="btnKeep" aria-label="Keep photo" title="Keep (Right arrow)"></button>
+            <button class="act-circ act-sm act-fav" id="btnFav" aria-label="Add to favourites" title="Favourite (Up arrow)"></button>
+          </div>
+        </div>
+        <p class="deck-hint">Drag a card left, right, or up. Release halfway to feel the elastic snap-back.</p>
+      </div>
+    </section>
+
+    <!-- Live SiftNav Motion Lab -->
+    <section class="band" id="nav-demo">
+      <div class="container">
+        <div class="band-head">
+          <h2 class="band-title">Motion that explains every tap.</h2>
+          <p class="band-lead">Every icon in Sift’s navigation bar responds with its own physical motion while a trailing shadow pill tracks your thumb.</p>
+        </div>
+
+        <div class="nav-lab">
+          <div class="nav-stage">
+            <div class="sift-nav" id="siftNav" role="tablist" aria-label="Interactive SiftNav preview"></div>
+            <span class="nav-caption">Click any tab to trigger the leading stretch pill and trailing shadow.</span>
+          </div>
+          <div class="nav-note-box">
+            <h3 class="nav-note-title" id="navNoteTitle">Home</h3>
+            <p class="nav-note-desc" id="navNoteDesc">The house silhouette squashes slightly on arrival and springs upright before settling back into place.</p>
+            <div class="nav-note-spec" id="navNoteSpec">Animation: Roof squash &amp; spring lift · 430 ms pill glide</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Smart Clean + Live Freed Reveal Sandbox -->
+    <section class="band" id="smart">
+      <div class="container">
+        <div class="band-head">
+          <h2 class="band-title">Clean duplicates and bursts your way.</h2>
+          <p class="band-lead">Keep the sharpest original, or tap All to clear every shot in a set. Try deleting the marked items below to watch the reclaim reveal.</p>
+        </div>
+
+        <div class="sandbox">
+          <div>
+            <div class="sb-head">
+              <div class="sb-seg" role="tablist" aria-label="Smart clean mode">
+                <button class="active" data-mode="duplicates" id="tabDup">Duplicates</button>
+                <button data-mode="similar" id="tabSim">Similar</button>
+              </div>
+              <div class="sb-acts">
+                <button class="chip-act" id="sbKeepOne">Keep 1</button>
+                <button class="chip-act" id="sbMarkAll">All</button>
+              </div>
+            </div>
+
+            <div class="sb-grid" id="sbGrid"></div>
+
+            <div class="sb-bar">
+              <span class="sb-info" id="sbInfo"><strong>2</strong> selected · 28.6 MB</span>
+              <div style="display:flex;gap:8px;">
+                <button class="btn-soft" id="sbResetBtn" style="height:44px;padding:0 16px;font-size:13.5px;display:none;">Reset demo</button>
+                <button class="btn-danger" id="sbDeleteBtn"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="freed-panel" aria-live="polite">
+            <div class="freed-emblem" style="color:var(--accent);">
+              <svg width="64" height="64" viewBox="0 0 68 68" fill="none">
+                <defs>
+                  <mask id="sb-mask">
+                    <circle cx="34" cy="34" r="23" fill="#fff"/>
+                    <circle id="sbHole" cx="34" cy="34" r="23" fill="#000"/>
+                  </mask>
+                </defs>
+                <circle cx="34" cy="34" r="23" fill="var(--accent-soft)" mask="url(#sb-mask)"/>
+                <circle id="sbRing" cx="34" cy="34" r="23" stroke="currentColor" stroke-width="2.2"
+                  stroke-dasharray="144.51" stroke-dashoffset="144.51" transform="rotate(-90 34 34)"/>
+                <g id="sbTicks" opacity="0"></g>
+                <g id="sbSplit" opacity="1">
+                  <rect id="ks0" x="26.5" y="25.5" width="14" height="4.2" rx="2.1" fill="currentColor"/>
+                  <rect id="ks1" x="25" y="31.9" width="18" height="4.2" rx="2.1" fill="currentColor"/>
+                  <rect id="ks2" x="26.5" y="38.3" width="14" height="4.2" rx="2.1" fill="currentColor"/>
+                </g>
+                <path id="sbCheck" d="m24.5 34.4 6.2 6.2L43.8 27.6" stroke="currentColor"
+                  stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"
+                  stroke-dasharray="30" stroke-dashoffset="30"/>
+              </svg>
+            </div>
+            <div class="freed-kicker" id="freedKicker">Preview</div>
+            <div class="odo-row">
+              <div class="odo-drums">
+                <div class="odo-col"><div class="odo-strip" id="odoTens"><span>0</span><span>1</span><span>2</span><span>3</span><span>4</span></div></div>
+                <div class="odo-col"><div class="odo-strip" id="odoOnes"><span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span></div></div>
+                <span class="odo-dot">.</span>
+                <div class="odo-col"><div class="odo-strip" id="odoTenths"></div></div>
+              </div>
+              <span class="odo-unit">MB</span>
+            </div>
+            <div class="freed-sub" id="freedSub">Select shots and tap Delete marked.</div>
+
+            <div class="reclaim-wrap">
+              <div class="reclaim-meta">
+                <span>Gallery storage</span>
+                <strong id="reclaimTag">Ready to reclaim</strong>
+              </div>
+              <div class="reclaim-track">
+                <div class="rk-keep"></div>
+                <div class="rk-del" id="rkDel"></div>
+                <div class="rk-poc" id="rkPoc"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Architecture Ledger -->
+    <section class="band" id="privacy">
+      <div class="container privacy-grid">
+        <div>
+          <h2 class="band-title">Your photos never leave your phone.</h2>
+          <p class="band-lead">Cleaning a personal gallery shouldn’t require an account, a subscription, or uploading memories to a server.</p>
+        </div>
+        <div class="ledger">
+          <div class="ledger-row">
+            <span class="ledger-k">Zero cloud uploads</span>
+            <span class="ledger-v">Every scan, fingerprint, and screenshot check runs locally on your device.</span>
+          </div>
+          <div class="ledger-row">
+            <span class="ledger-k">Zero accounts</span>
+            <span class="ledger-v">Open the app and start sorting right away. No sign-in, ads, or analytics.</span>
+          </div>
+          <div class="ledger-row">
+            <span class="ledger-k">On-device intelligence</span>
+            <span class="ledger-v">Finds exact duplicates, visual lookalikes, blurry shots, and screenshot categories offline.</span>
+          </div>
+          <div class="ledger-row">
+            <span class="ledger-k">Safe by default</span>
+            <span class="ledger-v">Swiping only queues items for review. Originals stay untouched until you confirm deletion.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="download">
+    <div class="container foot-in">
+      <div class="brand" style="font-size:16px;">
+        <svg width="22" height="22" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="7.2" y="3.5" width="16.3" height="6.2" rx="3.1" fill="var(--accent)"/>
+          <rect x="4" y="10.9" width="20" height="6.2" rx="3.1" transform="rotate(14 14 14)" fill="var(--accent)"/>
+          <rect x="4.5" y="18.3" width="16.3" height="6.2" rx="3.1" fill="var(--accent)"/>
+        </svg>
+        <span>Sift for Android · v1.1.0</span>
+      </div>
+      <div class="foot-links">
+        <a href="#try">Try the deck</a>
+        <a href="#smart">Smart clean</a>
+        <a href="#privacy">Privacy</a>
+        <button id="footThemeBtn" type="button">Switch theme</button>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+    const lerp = (a, b, p) => a + (b - a) * p;
+    const easeOutCubic = x => 1 - Math.pow(1 - x, 3);
+    const easeInOutCubic = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    const easeOutBack = (x, s = 1.85) => 1 + (s + 1) * Math.pow(x - 1, 3) + s * Math.pow(x - 1, 2);
+
+    // Exact Sift custom icons
+    const ICONS = {
+      sun: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+      moon: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+      undo: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`,
+      trash: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9.5 3.6c0-.88.72-1.6 1.6-1.6h1.8c.88 0 1.6.72 1.6 1.6v1.1h4.1c.66 0 1.2.54 1.2 1.2s-.54 1.2-1.2 1.2H5.4c-.66 0-1.2-.54-1.2-1.2s.54-1.2 1.2-1.2h4.1V3.6Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M6.4 8.7h11.2l-.72 10.62A2.9 2.9 0 0 1 14 22H10a2.9 2.9 0 0 1-2.88-2.68L6.4 8.7Zm4.35 3.3a.9.9 0 0 0-.9.9v4.6a.9.9 0 0 0 1.8 0v-4.6a.9.9 0 0 0-.9-.9Zm3.4.9a.9.9 0 1 0-1.8 0v4.6a.9.9 0 0 0 1.8 0v-4.6Z"/></svg>`,
+      trashSm: `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M9.5 3.6c0-.88.72-1.6 1.6-1.6h1.8c.88 0 1.6.72 1.6 1.6v1.1h4.1c.66 0 1.2.54 1.2 1.2s-.54 1.2-1.2 1.2H5.4c-.66 0-1.2-.54-1.2-1.2s.54-1.2 1.2-1.2h4.1V3.6Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M6.4 8.7h11.2l-.72 10.62A2.9 2.9 0 0 1 14 22H10a2.9 2.9 0 0 1-2.88-2.68L6.4 8.7Zm4.35 3.3a.9.9 0 0 0-.9.9v4.6a.9.9 0 0 0 1.8 0v-4.6a.9.9 0 0 0-.9-.9Zm3.4.9a.9.9 0 1 0-1.8 0v4.6a.9.9 0 0 0 1.8 0v-4.6Z"/></svg>`,
+      keep: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.8 4.8L19.2 7.5"/></svg>`,
+      heart: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 20.1c-.3 0-.6-.1-.85-.28C6.9 16.7 3.6 13.7 3.6 9.65A4.75 4.75 0 0 1 8.35 4.9c1.48 0 2.86.72 3.65 1.86.79-1.14 2.17-1.86 3.65-1.86a4.75 4.75 0 0 1 4.75 4.75c0 4.05-3.3 7.05-7.55 10.17-.25.18-.55.28-.85.28Z"/></svg>`,
+      heartSolid: `<svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.1c-.3 0-.6-.1-.85-.28C6.9 16.7 3.6 13.7 3.6 9.65A4.75 4.75 0 0 1 8.35 4.9c1.48 0 2.86.72 3.65 1.86.79-1.14 2.17-1.86 3.65-1.86a4.75 4.75 0 0 1 4.75 4.75c0 4.05-3.3 7.05-7.55 10.17-.25.18-.55.28-.85.28Z"/></svg>`,
+      chkSm: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7"/></svg>`
+    };
+
+    document.getElementById('btnUndo').innerHTML = ICONS.undo;
+    document.getElementById('btnDel').innerHTML = ICONS.trash;
+    document.getElementById('btnKeep').innerHTML = ICONS.keep;
+    document.getElementById('btnFav').innerHTML = ICONS.heart;
+    document.getElementById('pulseTrash').innerHTML = ICONS.trashSm;
+
+    // Theme management
+    const html = document.documentElement;
+    function setTheme(mode) {
+      html.setAttribute('data-theme', mode);
+      document.getElementById('themeBtn').innerHTML = mode === 'dark' ? ICONS.sun : ICONS.moon;
+    }
+    const initialDark = location.hash === '#dark' || new URLSearchParams(location.search).get('theme') === 'dark';
+    setTheme(initialDark ? 'dark' : 'light');
+    function toggleTheme() { setTheme(html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); }
+    document.getElementById('themeBtn').onclick = toggleTheme;
+    document.getElementById('footThemeBtn').onclick = toggleTheme;
+
+    // ============================================================
+    // 1. HERO INTERACTIVE SWIPE DECK (elastic snap-back + magnetic buttons + directional undo)
+    // ============================================================
+    const DECK_ITEMS = [
+      { id: 0, label: 'Coastline.jpg', mb: 4.2, date: 'Dec 21', html: `<img src="../assets/coast.jpg" alt="Coastline photograph"/>` },
+      { id: 1, label: 'Bridge_0014.mp4', mb: 14.3, date: 'Dec 18 · 0:14', html: `<img src="../assets/bridge.jpg" alt="Bridge at night video"/>` },
+      { id: 2, label: 'Receipt.png', mb: 0.9, date: 'Dec 16', html: `<div style="width:100%;height:100%;background:#ffffff;color:#171a16;padding:34px 26px;display:flex;flex-direction:column;">
+        <div style="text-align:center;padding-bottom:16px;border-bottom:1.5px dashed #d6d9d2;">
+          <div style="font-size:19px;font-weight:700;">Marigold Coffee</div>
+          <div style="font-size:12px;color:#6b7068;margin-top:4px;">Dec 16, 2026 · 09:42</div>
+        </div>
+        <div style="padding:22px 0;display:flex;flex-direction:column;gap:14px;font-size:14.5px;">
+          <div style="display:flex;justify-content:space-between;"><span>Oat Latte</span><span>$5.50</span></div>
+          <div style="display:flex;justify-content:space-between;"><span>Almond Croissant</span><span>$4.80</span></div>
+          <div style="display:flex;justify-content:space-between;color:#6b7068;"><span>Sales tax</span><span>$0.88</span></div>
+        </div>
+        <div style="padding:14px 0;border-top:1.5px dashed #d6d9d2;border-bottom:1.5px dashed #d6d9d2;display:flex;justify-content:space-between;font-size:17px;font-weight:700;">
+          <span>Total</span><span>$11.18</span>
+        </div>
+        <div style="margin-top:auto;margin-bottom:44px;text-align:center;font-size:12px;color:#8a8f86;">Paid · Visa •• 4218</div>
+      </div>` },
+      { id: 3, label: 'Skyline.jpg', mb: 5.1, date: 'Dec 14', html: `<img src="../assets/city.jpg" alt="City skyline photograph"/>` },
+      { id: 4, label: 'Chat_shot.png', mb: 0.7, date: 'Dec 11', html: `<div style="width:100%;height:100%;background:#f4f6f2;color:#171a16;display:flex;flex-direction:column;">
+        <div style="padding:18px 20px;background:#fff;border-bottom:1px solid #e4e7e0;display:flex;align-items:center;gap:10px;">
+          <div style="width:30px;height:30px;border-radius:99px;background:#dce6d6;color:#355228;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;">M</div>
+          <div><div style="font-size:14px;font-weight:650;">Maya</div><div style="font-size:11px;color:#737870;">Today</div></div>
+        </div>
+        <div style="padding:20px 16px;display:flex;flex-direction:column;gap:12px;font-size:13px;">
+          <div style="align-self:flex-start;max-width:82%;background:#fff;border:1px solid #e4e7e0;border-radius:14px 14px 14px 4px;padding:10px 13px;">Still on for 7:30 tonight?</div>
+          <div style="align-self:flex-end;max-width:82%;background:#426b2f;color:#fff;border-radius:14px 14px 4px 14px;padding:10px 13px;">Yep, grabbing coffee first</div>
+          <div style="align-self:flex-start;max-width:86%;background:#fff;border:1px solid #e4e7e0;border-radius:14px 14px 14px 4px;padding:10px 13px;">Pick up a flat white if you can!</div>
+          <div style="align-self:flex-end;max-width:74%;background:#426b2f;color:#fff;border-radius:14px 14px 4px 14px;padding:10px 13px;">Done. See you there</div>
+        </div>
+      </div>` },
+      { id: 5, label: 'Boarding_JL001.png', mb: 1.2, date: 'Dec 08', html: `<div style="width:100%;height:100%;background:#161b22;color:#f5f7f9;padding:28px 22px;display:flex;flex-direction:column;justify-content:flex-start;gap:18px;">
+        <div style="background:#202731;border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
+          <div style="background:#2a3441;padding:12px 16px;display:flex;justify-content:space-between;font-size:11px;font-weight:600;letter-spacing:0.05em;"><span>BOARDING PASS</span><span style="opacity:.7;">JL 001</span></div>
+          <div style="padding:20px 16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div><div style="font-size:28px;font-weight:700;line-height:1;">SFO</div><div style="font-size:11px;opacity:.6;margin-top:4px;">San Francisco</div></div>
+              <div style="font-size:18px;color:#c5f4a5;">→</div>
+              <div style="text-align:right;"><div style="font-size:28px;font-weight:700;line-height:1;">HND</div><div style="font-size:11px;opacity:.6;margin-top:4px;">Tokyo</div></div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:20px;padding-top:14px;border-top:1px dashed rgba(255,255,255,0.16);">
+              <div><div style="font-size:10px;opacity:.55;">GATE</div><div style="font-size:15px;font-weight:650;">G9</div></div>
+              <div><div style="font-size:10px;opacity:.55;">SEAT</div><div style="font-size:15px;font-weight:650;">14A</div></div>
+              <div><div style="font-size:10px;opacity:.55;">BOARD</div><div style="font-size:15px;font-weight:650;">11:45</div></div>
+            </div>
+          </div>
+        </div>
+        <div style="background:#fff;border-radius:12px;padding:16px 18px;">
+          <div style="height:48px;display:flex;gap:3px;align-items:stretch;">
+            <div style="flex:2;background:#161b22;"></div><div style="flex:1;"></div><div style="flex:1;background:#161b22;"></div><div style="flex:1;"></div><div style="flex:3;background:#161b22;"></div><div style="flex:1;"></div><div style="flex:2;background:#161b22;"></div><div style="flex:1;"></div><div style="flex:1;background:#161b22;"></div><div style="flex:2;"></div><div style="flex:2;background:#161b22;"></div><div style="flex:1;"></div><div style="flex:3;background:#161b22;"></div>
+          </div>
+        </div>
+      </div>` }
+    ];
+
+    const deckStack = document.getElementById('deckStack');
+    const deckEmpty = document.getElementById('deckEmpty');
+    const btnUndo = document.getElementById('btnUndo');
+    const btnDel = document.getElementById('btnDel');
+    const btnKeep = document.getElementById('btnKeep');
+    const btnFav = document.getElementById('btnFav');
+
+    let idx = 0;
+    const history = []; // { idx, dir: 'left'|'right'|'up', item }
+    let cardEls = [];
+    let busy = false;
+    let dragging = false;
+    let startX = 0, startY = 0, dx = 0, dy = 0;
+    let rafId = null;
+
+    function updatePulse() {
+      const markedItems = history.filter(h => h.dir === 'left');
+      const favCount = history.filter(h => h.dir === 'up').length;
+      const markedMb = markedItems.reduce((s, h) => s + h.item.mb, 0);
+      const badge = document.getElementById('pulseBadge');
+      document.getElementById('pulseMarkedTxt').textContent = `${markedItems.length} marked · ${markedMb.toFixed(1)} MB`;
+      badge.classList.toggle('show', markedItems.length > 0);
+      const markPct = markedItems.length > 0 ? Math.max(5, markedMb * 0.9) : 0;
+      document.getElementById('pbMarked').style.width = `${markPct}%`;
+      document.getElementById('pbPhotos').style.width = `${58 - markPct * 0.6}%`;
+      document.getElementById('pbVideos').style.width = `${32 - markPct * 0.4}%`;
+      document.getElementById('pulseDeckStat').textContent = `${idx} of ${DECK_ITEMS.length} sorted in preview`;
+      document.getElementById('deckCounter').textContent = `${Math.min(idx + 1, DECK_ITEMS.length)} / ${DECK_ITEMS.length}`;
+      document.getElementById('deckMeter').style.width = `${(idx / DECK_ITEMS.length) * 100}%`;
+      document.getElementById('deckFavCount').textContent = `${favCount} starred`;
+      btnUndo.disabled = history.length === 0 || busy;
+      if (idx >= DECK_ITEMS.length) {
+        deckEmpty.classList.add('show');
+        document.getElementById('deckSummary').textContent =
+          `${markedItems.length} marked (${markedMb.toFixed(1)} MB) · ${favCount} starred.`;
+      } else {
+        deckEmpty.classList.remove('show');
+      }
+    }
+
+    function setMagnetic(mx, my) {
+      btnDel.style.transform = mx < -6 ? `translate(${clamp(mx * 0.08, -10, 0)}px, ${clamp(Math.abs(mx) * -0.02, -4, 0)}px) scale(${1 + clamp(-mx / 160) * 0.14})` : '';
+      btnKeep.style.transform = mx > 6 ? `translate(${clamp(mx * 0.08, 0, 10)}px, ${clamp(Math.abs(mx) * -0.02, -4, 0)}px) scale(${1 + clamp(mx / 160) * 0.14})` : '';
+      btnFav.style.transform = my < -6 ? `translateY(${clamp(my * 0.08, -10, 0)}px) scale(${1 + clamp(-my / 140) * 0.16})` : '';
+    }
+
+    function layoutStack() {
+      cardEls.forEach((el, i) => {
+        if (i < idx) { el.style.display = 'none'; return; }
+        const depth = i - idx;
+        el.style.display = depth < 3 ? 'block' : 'none';
+        el.style.zIndex = 20 - depth;
+        el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease';
+        el.style.opacity = '1';
+        if (depth === 0) {
+          el.style.transform = 'translate(0px, 0px) rotate(0deg) scale(1)';
+          el.querySelector('.stamp-del').style.opacity = '0';
+          el.querySelector('.stamp-keep').style.opacity = '0';
+          el.querySelector('.stamp-fav').style.opacity = '0';
+          el.querySelector('.card-fav-ring').style.opacity = '0';
+          el.querySelector('.card-fav-bloom').style.opacity = '0';
+        } else if (depth === 1) {
+          el.style.transform = 'translate(14px, 6px) rotate(4.2deg) scale(0.94)';
+        } else {
+          el.style.transform = 'translate(-14px, 10px) rotate(-4.5deg) scale(0.90)';
+        }
+      });
+    }
+
+    function buildDeck() {
+      deckStack.querySelectorAll('.card').forEach(c => c.remove());
+      cardEls = DECK_ITEMS.map((item, i) => {
+        const el = document.createElement('div');
+        el.className = 'card';
+        el.innerHTML = `
+          ${item.html}
+          <div class="card-stamp stamp-del">Delete</div>
+          <div class="card-stamp stamp-keep">Keep</div>
+          <div class="card-stamp stamp-fav">Favourite</div>
+          <div class="card-fav-ring"></div>
+          <div class="card-fav-bloom">${ICONS.heartSolid}</div>
+          <div class="card-meta-bar"><span>${item.label}</span><span>${item.mb.toFixed(1)} MB</span></div>
+        `;
+        el.addEventListener('pointerdown', e => {
+          if (i !== idx || busy) return;
+          if (rafId) cancelAnimationFrame(rafId);
+          dragging = true;
+          startX = e.clientX; startY = e.clientY;
+          dx = 0; dy = 0;
+          el.style.transition = 'none';
+          el.setPointerCapture(e.pointerId);
+        });
+        el.addEventListener('pointermove', e => {
+          if (!dragging || i !== idx) return;
+          dx = e.clientX - startX;
+          dy = e.clientY - startY;
+          const rot = dx * 0.055;
+          el.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg)`;
+          el.querySelector('.stamp-del').style.opacity = clamp((-dx - 16) / 70).toFixed(2);
+          el.querySelector('.stamp-keep').style.opacity = clamp((dx - 16) / 70).toFixed(2);
+          const upAmt = clamp((-dy - 16) / 70);
+          el.querySelector('.stamp-fav').style.opacity = upAmt.toFixed(2);
+          el.querySelector('.card-fav-ring').style.opacity = (upAmt * 0.9).toFixed(2);
+          setMagnetic(dx, dy);
+        });
+        el.addEventListener('pointerup', () => {
+          if (!dragging || i !== idx) return;
+          dragging = false;
+          setMagnetic(0, 0);
+          if (dx < -85) commitSwipe('left');
+          else if (dx > 85) commitSwipe('right');
+          else if (dy < -80) commitSwipe('up');
+          else springBack(el, dx, dy);
+        });
+        el.addEventListener('pointercancel', () => {
+          if (!dragging || i !== idx) return;
+          dragging = false;
+          setMagnetic(0, 0);
+          springBack(el, dx, dy);
+        });
+        deckStack.appendChild(el);
+        return el;
+      });
+      layoutStack();
+      updatePulse();
+    }
+
+    function springBack(el, fromX, fromY) {
+      el.querySelector('.stamp-del').style.opacity = '0';
+      el.querySelector('.stamp-keep').style.opacity = '0';
+      el.querySelector('.stamp-fav').style.opacity = '0';
+      el.querySelector('.card-fav-ring').style.opacity = '0';
+      if (reduced) { el.style.transform = 'translate(0,0) rotate(0deg) scale(1)'; return; }
+      let x = fromX, y = fromY, vx = 0, vy = 0;
+      const k = 0.24, damp = 0.68;
+      function step() {
+        vx = (vx - x * k) * damp;
+        vy = (vy - y * k) * damp;
+        x += vx; y += vy;
+        el.style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) rotate(${(x * 0.055).toFixed(2)}deg)`;
+        if (Math.abs(x) < 0.4 && Math.abs(y) < 0.4 && Math.abs(vx) < 0.4 && Math.abs(vy) < 0.4) {
+          el.style.transform = 'translate(0px, 0px) rotate(0deg) scale(1)';
+          return;
+        }
+        rafId = requestAnimationFrame(step);
+      }
+      rafId = requestAnimationFrame(step);
+    }
+
+    function commitSwipe(dir) {
+      if (busy || idx >= DECK_ITEMS.length) return;
+      busy = true;
+      const el = cardEls[idx];
+      const item = DECK_ITEMS[idx];
+      history.push({ idx, dir, item });
+      const delay = dir === 'up' && !reduced ? 180 : 0;
+
+      if (dir === 'up') {
+        const bloom = el.querySelector('.card-fav-bloom');
+        el.querySelector('.card-fav-ring').style.opacity = '1';
+        bloom.style.transition = 'transform 220ms cubic-bezier(0.34,1.56,0.64,1), opacity 160ms ease';
+        bloom.style.opacity = '1';
+        bloom.style.transform = 'scale(1.06)';
+      }
+
+      setTimeout(() => {
+        el.style.transition = reduced ? 'none' : 'transform 300ms cubic-bezier(0.32, 0, 0.67, 0), opacity 260ms ease';
+        if (dir === 'left') el.style.transform = 'translate(-380px, 34px) rotate(-18deg)';
+        else if (dir === 'right') el.style.transform = 'translate(380px, 34px) rotate(18deg)';
+        else el.style.transform = 'translate(0px, -240px) scale(0.84)';
+        el.style.opacity = '0';
+
+        idx++;
+        setTimeout(() => {
+          el.style.display = 'none';
+          layoutStack();
+          busy = false;
+          updatePulse();
+        }, reduced ? 10 : 280);
+      }, delay);
+    }
+
+    function undoSwipe() {
+      if (busy || history.length === 0) return;
+      busy = true;
+      const last = history.pop();
+      idx = last.idx;
+      const el = cardEls[idx];
+      el.style.display = 'block';
+      el.style.transition = 'none';
+      el.style.zIndex = 22;
+      el.querySelector('.stamp-del').style.opacity = '0';
+      el.querySelector('.stamp-keep').style.opacity = '0';
+      el.querySelector('.stamp-fav').style.opacity = '0';
+      el.querySelector('.card-fav-ring').style.opacity = '0';
+      el.querySelector('.card-fav-bloom').style.opacity = '0';
+      if (last.dir === 'left') el.style.transform = 'translate(-290px, 24px) rotate(-14deg)';
+      else if (last.dir === 'right') el.style.transform = 'translate(290px, 24px) rotate(14deg)';
+      else el.style.transform = 'translate(0px, -200px) scale(0.88)';
+      el.style.opacity = '0';
+      void el.offsetWidth;
+      layoutStack();
+      updatePulse();
+      setTimeout(() => { busy = false; updatePulse(); }, 300);
+    }
+
+    btnDel.onclick = () => commitSwipe('left');
+    btnKeep.onclick = () => commitSwipe('right');
+    btnFav.onclick = () => commitSwipe('up');
+    btnUndo.onclick = undoSwipe;
+    document.getElementById('resetDeckBtn').onclick = () => {
+      idx = 0; history.length = 0; buildDeck();
+    };
+    window.addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') commitSwipe('left');
+      else if (e.key === 'ArrowRight') commitSwipe('right');
+      else if (e.key === 'ArrowUp' && document.activeElement === document.body) { e.preventDefault(); commitSwipe('up'); }
+      else if (e.key.toLowerCase() === 'z') undoSwipe();
+    });
+
+    buildDeck();
+
+    // ============================================================
+    // 2. INTERACTIVE SIFTNAV MOTION LAB (exact SVGs + trailing shadow pill)
+    // ============================================================
+    const GEAR_PATH = "M10.08 5.06Q10.43 4.97 10.47 4.40L10.59 3.26Q10.65 2.65 11.14 2.59A9.45 9.45 0 0 1 12.86 2.59Q13.35 2.65 13.41 3.26L13.53 4.40Q13.57 4.97 13.92 5.06A7.2 7.2 0 0 1 15.55 5.73Q15.86 5.92 16.29 5.54L17.18 4.82Q17.66 4.43 18.05 4.74A9.45 9.45 0 0 1 19.26 5.95Q19.57 6.34 19.18 6.82L18.46 7.71Q18.08 8.14 18.27 8.45A7.2 7.2 0 0 1 18.94 10.08Q19.03 10.43 19.60 10.47L20.74 10.59Q21.35 10.65 21.41 11.14A9.45 9.45 0 0 1 21.41 12.86Q21.35 13.35 20.74 13.41L19.60 13.53Q19.03 13.57 18.94 13.92A7.2 7.2 0 0 1 18.27 15.55Q18.08 15.86 18.46 16.29L19.18 17.18Q19.57 17.66 19.26 18.05A9.45 9.45 0 0 1 18.05 19.26Q17.66 19.57 17.18 19.18L16.29 18.46Q15.86 18.08 15.55 18.27A7.2 7.2 0 0 1 13.92 18.94Q13.57 19.03 13.53 19.60L13.41 20.74Q13.35 21.35 12.86 21.41A9.45 9.45 0 0 1 11.14 21.41Q10.65 21.35 10.59 20.74L10.47 19.60Q10.43 19.03 10.08 18.94A7.2 7.2 0 0 1 8.45 18.27Q8.14 18.08 7.71 18.46L6.82 19.18Q6.34 19.57 5.95 19.26A9.45 9.45 0 0 1 4.74 18.05Q4.43 17.66 4.82 17.18L5.54 16.29Q5.92 15.86 5.73 15.55A7.2 7.2 0 0 1 5.06 13.92Q4.97 13.57 4.40 13.53L3.26 13.41Q2.65 13.35 2.59 12.86A9.45 9.45 0 0 1 2.59 11.14Q2.65 10.65 3.26 10.59L4.40 10.47Q4.97 10.43 5.06 10.08A7.2 7.2 0 0 1 5.73 8.45Q5.92 8.14 5.54 7.71L4.82 6.82Q4.43 6.34 4.74 5.95A9.45 9.45 0 0 1 5.95 4.74Q6.34 4.43 6.82 4.82L7.71 5.54Q8.14 5.92 8.45 5.73A7.2 7.2 0 0 1 10.08 5.06Z";
+    const HOME_PATH = "M3 10.75a2.4 2.4 0 0 1 .88-1.86l6.72-5.4a2.24 2.24 0 0 1 2.8 0l6.72 5.4A2.4 2.4 0 0 1 21 10.75v7.05A2.7 2.7 0 0 1 18.3 20.5h-3.6v-4.7a2.7 2.7 0 0 0-5.4 0v4.7H5.7A2.7 2.7 0 0 1 3 17.8v-7.05Z";
+    const CLEAN_TOP = "M11.05 3.45a2.1 2.1 0 0 1 1.9 0l7.55 3.78a.95.95 0 0 1 0 1.7l-7.55 3.77a2.1 2.1 0 0 1-1.9 0L3.5 8.93a.95.95 0 0 1 0-1.7l7.55-3.78Z";
+    const CLEAN_MID = "m3.5 12.55 7.6 3.8a2 2 0 0 0 1.8 0l7.6-3.8";
+    const CLEAN_BOT = "m3.5 16.65 7.6 3.8a2 2 0 0 0 1.8 0l7.6-3.8";
+
+    const NAV_NOTES = [
+      { t: 'Home', d: 'The house silhouette squashes slightly on arrival and springs upright before settling back into place.', s: 'Motion: Roof squash & spring lift · 430 ms pill glide' },
+      { t: 'Clean', d: 'Three diamond layers fan open in a staggered accordion wave, echoing Smart clean sorting your gallery.', s: 'Motion: 3-layer diamond accordion · trailing light-grey shadow' },
+      { t: 'Library', d: 'The asymmetric masonry grid dynamically swaps left and right tile proportions, lifts, and snaps back cleanly.', s: 'Motion: Bento masonry swap & snap · exact resting gaps' },
+      { t: 'Settings', d: 'A soft-rounded 8-tooth cog rotates 72° on a gentle spring while breathing slightly larger into focus.', s: 'Motion: 72° cog spring rotation · reduces under Reduce Motion' },
+    ];
+
+    const siftNav = document.getElementById('siftNav');
+    siftNav.innerHTML = `
+      <div class="trail-pill" id="nTrail"></div>
+      <div class="lead-pill" id="nLead"></div>
+      <button class="nav-tab" data-i="0" role="tab"><svg viewBox="0 0 24 24" fill="none"><g id="nHomeG" style="transform-origin:12px 20px;"><path id="nHomeP" d="${HOME_PATH}" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></g></svg><span>Home</span></button>
+      <button class="nav-tab" data-i="1" role="tab"><svg viewBox="0 0 24 24" fill="none"><path id="nClBot" d="${CLEAN_BOT}" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path id="nClMid" d="${CLEAN_MID}" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path id="nClTop" d="${CLEAN_TOP}" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none" style="transform-origin:12px 8px;"/></svg><span>Clean</span></button>
+      <button class="nav-tab" data-i="2" role="tab"><svg viewBox="0 0 24 24" fill="none"><g id="nLibG" style="transform-origin:12px 12px;"><rect id="nLb0" x="3" y="3" width="8.1" height="10.2" rx="2.4" stroke="currentColor" stroke-width="1.9" fill="none"/><rect id="nLb1" x="12.9" y="3" width="8.1" height="6" rx="2" stroke="currentColor" stroke-width="1.9" fill="none"/><rect id="nLb2" x="12.9" y="10.8" width="8.1" height="10.2" rx="2.4" stroke="currentColor" stroke-width="1.9" fill="none"/><rect id="nLb3" x="3" y="15" width="8.1" height="6" rx="2" stroke="currentColor" stroke-width="1.9" fill="none"/></g></svg><span>Library</span></button>
+      <button class="nav-tab" data-i="3" role="tab"><svg viewBox="0 0 24 24" fill="none"><g id="nCogG" style="transform-origin:12px 12px;"><path id="nCogP" d="${GEAR_PATH}" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" fill="none"/><circle id="nCogC" cx="12" cy="12" r="3.1" stroke="currentColor" stroke-width="1.85" fill="none"/></g></svg><span>Settings</span></button>
+    `;
+
+    function cubicBezier(x1, y1, x2, y2, t) {
+      if (t <= 0) return 0; if (t >= 1) return 1;
+      const sx = u => 3*x1*u*(1-u)*(1-u) + 3*x2*u*u*(1-u) + u*u*u;
+      const sy = u => 3*y1*u*(1-u)*(1-u) + 3*y2*u*u*(1-u) + u*u*u;
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 16; i++) { const m = (lo + hi) * 0.5; sx(m) < t ? lo = m : hi = m; }
+      return sy((lo + hi) * 0.5);
+    }
+
+    let navFrom = 0, navTo = 0, navAnim = null;
+    const navTabs = [...siftNav.querySelectorAll('.nav-tab')];
+    function renderNav(u, iconU) {
+      const pad = 7;
+      const wAll = siftNav.clientWidth - pad * 2;
+      const slot = wAll / 4;
+      const hAll = siftNav.clientHeight - pad * 2;
+      const x = navFrom + (navTo - navFrom) * cubicBezier(0.25, 0.66, 0.37, 1.13, clamp(u * 1.24));
+      const stretch = Math.sin(Math.PI * clamp(u * 1.55));
+      const lw = slot * (0.98 + 0.34 * stretch - 0.045 * Math.sin(u * Math.PI * 3));
+      const lh = hAll * (1 - 0.16 * stretch);
+      const ll = pad + clamp((x + 0.5) * slot - lw * 0.5, 0, wAll - lw);
+      const lt = pad + (hAll - lh) * 0.5;
+
+      const lead = document.getElementById('nLead');
+      lead.style.left = `${ll}px`; lead.style.top = `${lt}px`;
+      lead.style.width = `${lw}px`; lead.style.height = `${lh}px`;
+
+      const trail = document.getElementById('nTrail');
+      const tx = navFrom + (navTo - navFrom) * easeInOutCubic(u);
+      const th = hAll * 0.96;
+      trail.style.left = `${pad + clamp((tx + 0.5) * slot - slot * 0.5, 0, wAll - slot)}px`;
+      trail.style.top = `${pad + (hAll - th) * 0.5}px`;
+      trail.style.width = `${slot}px`; trail.style.height = `${th}px`;
+      trail.style.opacity = (u > 0.01 && u < 0.99 && navFrom !== navTo) ? Math.min(clamp(u / 0.08), clamp((1 - u) / 0.14)) : 0;
+
+      const isDarkNow = html.getAttribute('data-theme') === 'dark';
+      const activeCol = isDarkNow ? '#101010' : '#ffffff';
+      const holeCol = isDarkNow ? '#c5f4a5' : '#426b2f';
+
+      navTabs.forEach((t, i) => {
+        const active = Math.abs(x - i) < 0.5;
+        t.style.color = active ? activeCol : 'var(--muted)';
+        t.setAttribute('aria-selected', i === navTo);
+      });
+
+      // Home fill + squash
+      document.getElementById('nHomeP').setAttribute('fill', Math.abs(x - 0) < 0.5 ? 'currentColor' : 'none');
+      const hg = document.getElementById('nHomeG');
+      if (navTo === 0 && iconU > 0 && iconU < 1) {
+        let sx = 1, sy = 1, ty = 0, rot = 0;
+        if (iconU < 0.26) { const v = easeOutCubic(iconU / 0.26); sx = lerp(1,1.14,v); sy = lerp(1,0.84,v); rot = lerp(0,-4,v); }
+        else if (iconU < 0.6) { const v = easeOutCubic((iconU - 0.26) / 0.34); sx = lerp(1.14,0.92,v); sy = lerp(0.84,1.11,v); ty = lerp(0,-3.5,v); rot = lerp(-4,3.5,v); }
+        else { const v = easeOutBack((iconU - 0.6) / 0.4, 1.4); sx = lerp(0.92,1,v); sy = lerp(1.11,1,v); ty = lerp(-3.5,0,v); rot = lerp(3.5,0,v); }
+        hg.style.transform = `translateY(${ty}px) rotate(${rot}deg) scale(${sx},${sy})`;
+      } else hg.style.transform = 'none';
+
+      // Clean accordion
+      const clAct = Math.abs(x - 1) < 0.5;
+      document.getElementById('nClTop').setAttribute('fill', clAct ? 'currentColor' : 'none');
+      if (navTo === 1 && iconU > 0 && iconU < 1) {
+        const w0 = Math.sin(clamp(iconU / 0.78) * Math.PI);
+        const w1 = Math.sin(clamp((iconU - 0.1) / 0.78) * Math.PI);
+        const w2 = Math.sin(clamp((iconU - 0.2) / 0.78) * Math.PI);
+        document.getElementById('nClTop').style.transform = `translateY(${-4 * Math.pow(w0, 0.85)}px) rotate(${-4.5 * Math.pow(w0, 0.85)}deg)`;
+        document.getElementById('nClMid').style.transform = `translateY(${-1.6 * w1}px)`;
+        document.getElementById('nClBot').style.transform = `translateY(${1.8 * w2}px)`;
+      } else {
+        document.getElementById('nClTop').style.transform = 'none';
+        document.getElementById('nClMid').style.transform = 'none';
+        document.getElementById('nClBot').style.transform = 'none';
+      }
+
+      // Library bento masonry swap & snap
+      const lbAct = Math.abs(x - 2) < 0.5;
+      const lb0 = document.getElementById('nLb0'), lb1 = document.getElementById('nLb1'), lb2 = document.getElementById('nLb2'), lb3 = document.getElementById('nLb3');
+      [lb0,lb1,lb2,lb3].forEach(r => { r.setAttribute('fill', lbAct ? 'currentColor' : 'none'); r.setAttribute('stroke-width', lbAct ? '0.35' : '1.9'); });
+      if (navTo === 2 && iconU > 0 && iconU < 1) {
+        const swap = iconU < 0.38 ? easeOutCubic(iconU / 0.38) : 1 - easeOutBack((iconU - 0.38) / 0.62, 2.2);
+        const hTL = clamp(lerp(10.2, 5.4, swap), 4.6, 11.4);
+        const hTR = clamp(lerp(6.0, 10.8, swap), 4.6, 11.4);
+        lb0.setAttribute('y', '3'); lb0.setAttribute('height', hTL);
+        lb3.setAttribute('y', 3 + hTL + 1.8); lb3.setAttribute('height', 21 - (3 + hTL + 1.8));
+        lb1.setAttribute('y', '3'); lb1.setAttribute('height', hTR);
+        lb2.setAttribute('y', 3 + hTR + 1.8); lb2.setAttribute('height', 21 - (3 + hTR + 1.8));
+        const lift = Math.sin(clamp(iconU / 0.85) * Math.PI);
+        document.getElementById('nLibG').style.transform = `translateY(${-2.6 * lift}px) rotate(${-4 * Math.sin(clamp(iconU / 0.65) * Math.PI)}deg) scale(${1 + 0.08 * lift})`;
+      } else {
+        lb0.setAttribute('y','3'); lb0.setAttribute('height','10.2');
+        lb3.setAttribute('y','15'); lb3.setAttribute('height','6');
+        lb1.setAttribute('y','3'); lb1.setAttribute('height','6');
+        lb2.setAttribute('y','10.8'); lb2.setAttribute('height','10.2');
+        document.getElementById('nLibG').style.transform = 'none';
+      }
+
+      // Settings 72deg cog
+      const stAct = Math.abs(x - 3) < 0.5;
+      document.getElementById('nCogP').setAttribute('fill', stAct ? 'currentColor' : 'none');
+      document.getElementById('nCogC').setAttribute('fill', stAct ? holeCol : 'none');
+      document.getElementById('nCogC').setAttribute('stroke', stAct ? holeCol : 'currentColor');
+      document.getElementById('nCogG').style.transform = (navTo === 3 && iconU > 0 && iconU < 1)
+        ? `rotate(${72 * easeOutBack(iconU, 2.0)}deg) scale(${iconU < 0.4 ? lerp(0.86,1.09,easeOutCubic(iconU/0.4)) : lerp(1.09,1,easeOutCubic((iconU-0.4)/0.6))})`
+        : 'none';
+    }
+
+    function goNav(next) {
+      navFrom = navTo; navTo = next;
+      document.getElementById('navNoteTitle').textContent = NAV_NOTES[next].t;
+      document.getElementById('navNoteDesc').textContent = NAV_NOTES[next].d;
+      document.getElementById('navNoteSpec').textContent = NAV_NOTES[next].s;
+      if (navAnim) cancelAnimationFrame(navAnim);
+      if (reduced) { renderNav(1, 1); return; }
+      const t0 = performance.now();
+      const pillDur = Math.abs(navTo - navFrom) > 1 ? 470 : 430;
+      const iconDur = 620;
+      function frame(now) {
+        const dt = now - t0;
+        const u = clamp(dt / pillDur);
+        const iu = clamp((dt - 90) / iconDur);
+        renderNav(u, iu);
+        if (dt < iconDur + 100) navAnim = requestAnimationFrame(frame);
+        else renderNav(1, 1);
+      }
+      navAnim = requestAnimationFrame(frame);
+    }
+    navTabs.forEach((btn, i) => btn.addEventListener('click', () => goNav(i)));
+    window.addEventListener('resize', () => renderNav(1, 1));
+    new MutationObserver(() => renderNav(1, 1)).observe(html, { attributes: true, attributeFilter: ['data-theme'] });
+    renderNav(1, 1);
+
+    // ============================================================
+    // 3. INTERACTIVE SMART CLEAN + LIVE FREED REVEAL SANDBOX
+    // ============================================================
+    const SB_DATA = {
+      duplicates: [
+        { img: '../assets/bridge.jpg', mb: 14.3, tag: 'Original' },
+        { img: '../assets/bridge.jpg', mb: 14.3, tag: 'Copy' },
+        { img: '../assets/bridge.jpg', mb: 14.3, tag: 'Copy' }
+      ],
+      similar: [
+        { img: '../assets/coast.jpg', mb: 4.2, tag: 'Best', style: 'object-position:25% 50%;transform:scale(1.06);' },
+        { img: '../assets/coast.jpg', mb: 4.1, tag: '', style: 'object-position:56% 48%;transform:scale(1.1);filter:brightness(1.06);' },
+        { img: '../assets/coast.jpg', mb: 3.9, tag: '', style: 'object-position:80% 45%;transform:scale(1.12);filter:brightness(0.95);' }
+      ]
+    };
+
+    document.getElementById('sbTicks').innerHTML = [0,60,120,180,240,300].map(deg =>
+      `<line class="sb-tk" x1="34" y1="6" x2="34" y2="11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" transform="rotate(${deg} 34 34)"/>`
+    ).join('');
+    document.getElementById('odoTenths').innerHTML = [0,1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9].map(d => `<span>${d}</span>`).join('');
+
+    let sbMode = 'duplicates';
+    let sbSel = new Set([1, 2]);
+    let sbDone = false;
+
+    function resetFreedPanel() {
+      document.getElementById('sbRing').setAttribute('stroke-dashoffset', '144.51');
+      document.getElementById('sbHole').setAttribute('r', '23');
+      document.getElementById('sbTicks').setAttribute('opacity', '0');
+      document.getElementById('sbSplit').setAttribute('opacity', '1');
+      document.getElementById('sbCheck').setAttribute('stroke-dashoffset', '30');
+      document.getElementById('odoTens').style.transform = 'translateY(0px)';
+      document.getElementById('odoOnes').style.transform = 'translateY(0px)';
+      document.getElementById('odoTenths').style.transform = 'translateY(0px)';
+      document.getElementById('rkDel').style.width = '20%';
+      document.getElementById('rkDel').style.opacity = '1';
+      document.getElementById('rkPoc').style.width = '0%';
+      document.getElementById('rkPoc').style.opacity = '0';
+      document.getElementById('freedKicker').textContent = 'Preview';
+      document.getElementById('freedSub').textContent = 'Select shots and tap Delete marked.';
+      document.getElementById('reclaimTag').textContent = 'Ready to reclaim';
+    }
+
+    function renderSandbox() {
+      const list = SB_DATA[sbMode];
+      const grid = document.getElementById('sbGrid');
+      grid.innerHTML = list.map((it, i) => `
+        <div class="sb-slot">
+          <div class="sb-tile ${sbSel.has(i) ? 'marked' : ''}" data-i="${i}">
+            <img src="${it.img}" style="${it.style || ''}" alt="${sbMode} item ${i+1}"/>
+            ${it.tag ? `<span class="sb-tag">${it.tag}</span>` : ''}
+            <div class="sb-chk">${ICONS.chkSm}</div>
+          </div>
+        </div>
+      `).join('');
+      grid.querySelectorAll('.sb-tile').forEach(el => {
+        el.addEventListener('click', () => {
+          if (sbDone) return;
+          const idx = +el.dataset.i;
+          sbSel.has(idx) ? sbSel.delete(idx) : sbSel.add(idx);
+          renderSandbox();
+        });
+      });
+
+      const count = sbSel.size;
+      const mb = [...sbSel].reduce((s, i) => s + list[i].mb, 0);
+      document.getElementById('sbInfo').innerHTML = `<strong>${count}</strong> selected · ${mb.toFixed(1)} MB`;
+      document.getElementById('sbMarkAll').classList.toggle('on', count === list.length && count > 0);
+      document.getElementById('sbMarkAll').textContent = count === list.length ? '✓ All' : 'All';
+      const delBtn = document.getElementById('sbDeleteBtn');
+      delBtn.disabled = count === 0 || sbDone;
+      delBtn.innerHTML = `${ICONS.trashSm}<span>Delete marked (${count})</span>`;
+      document.getElementById('sbResetBtn').style.display = sbDone ? 'inline-flex' : 'none';
+    }
+
+    document.getElementById('tabDup').onclick = () => {
+      sbMode = 'duplicates'; sbDone = false; sbSel = new Set([1, 2]);
+      document.getElementById('tabDup').classList.add('active');
+      document.getElementById('tabSim').classList.remove('active');
+      resetFreedPanel(); renderSandbox();
+    };
+    document.getElementById('tabSim').onclick = () => {
+      sbMode = 'similar'; sbDone = false; sbSel = new Set([1, 2]);
+      document.getElementById('tabSim').classList.add('active');
+      document.getElementById('tabDup').classList.remove('active');
+      resetFreedPanel(); renderSandbox();
+    };
+    document.getElementById('sbKeepOne').onclick = () => { if (sbDone) return; sbSel = new Set([1, 2]); renderSandbox(); };
+    document.getElementById('sbMarkAll').onclick = () => {
+      if (sbDone) return;
+      sbSel = sbSel.size === 3 ? new Set() : new Set([0, 1, 2]);
+      renderSandbox();
+    };
+    document.getElementById('sbResetBtn').onclick = () => {
+      sbDone = false; sbSel = new Set([1, 2]); resetFreedPanel(); renderSandbox();
+    };
+
+    document.getElementById('sbDeleteBtn').onclick = () => {
+      if (sbDone || sbSel.size === 0) return;
+      sbDone = true;
+      const list = SB_DATA[sbMode];
+      const count = sbSel.size;
+      const totalMb = [...sbSel].reduce((s, i) => s + list[i].mb, 0);
+      const tensTarget = Math.floor(totalMb / 10);
+      const onesTarget = Math.floor(totalMb) % 10;
+      const tenthsTarget = Math.round((totalMb - Math.floor(totalMb)) * 10) % 10;
+
+      document.getElementById('sbDeleteBtn').disabled = true;
+      document.getElementById('sbResetBtn').style.display = 'inline-flex';
+      document.getElementById('freedKicker').textContent = 'Freed';
+      document.getElementById('freedSub').textContent = `${count} ${count === 1 ? 'item' : 'items'} cleared from this set.`;
+
+      const tiles = [...document.querySelectorAll('#sbGrid .sb-tile')];
+      [...sbSel].sort().forEach((i, n) => {
+        setTimeout(() => tiles[i]?.classList.add('dissolve'), reduced ? 0 : n * 85);
+      });
+
+      const t0 = performance.now() + (reduced ? 0 : 180);
+      function tick(now) {
+        const dt = now - t0;
+        if (dt < 0) { requestAnimationFrame(tick); return; }
+        const uRing = reduced ? 1 : easeOutCubic(clamp(dt / 260));
+        const uHole = reduced ? 1 : easeOutCubic(clamp((dt - 100) / 240));
+        const uTick = reduced ? 0 : clamp((dt - 180) / 300);
+        const uChk  = reduced ? 1 : easeOutCubic(clamp((dt - 190) / 260));
+        const uSplitOut = reduced ? 1 : clamp((dt - 170) / 140);
+        const uTen = reduced ? 1 : easeOutCubic(clamp((dt - 80) / 620));
+        const uOne = reduced ? 1 : easeOutCubic(clamp((dt - 135) / 650));
+        const uTth = reduced ? 1 : easeOutCubic(clamp((dt - 190) / 690));
+        const uBar = reduced ? 1 : easeOutCubic(clamp((dt - 120) / 720));
+
+        document.getElementById('sbRing').setAttribute('stroke-dashoffset', ((1 - uRing) * 144.51).toFixed(2));
+        document.getElementById('sbHole').setAttribute('r', (23 * (1 - uHole)).toFixed(2));
+        document.getElementById('sbSplit').setAttribute('opacity', (1 - uSplitOut).toFixed(2));
+        document.getElementById('sbCheck').setAttribute('stroke-dashoffset', ((1 - uChk) * 30).toFixed(2));
+        document.getElementById('sbTicks').setAttribute('opacity', (uTick > 0 && uTick < 1) ? Math.sin(uTick * Math.PI).toFixed(2) : '0');
+        document.querySelectorAll('.sb-tk').forEach(line => {
+          const slide = easeOutCubic(uTick) * 5;
+          line.setAttribute('y1', (6 - slide).toFixed(2));
+          line.setAttribute('y2', (11 - slide).toFixed(2));
+        });
+
+        document.getElementById('odoTens').style.transform = `translateY(${(-uTen * tensTarget * 52).toFixed(2)}px)`;
+        document.getElementById('odoOnes').style.transform = `translateY(${(-uOne * onesTarget * 52).toFixed(2)}px)`;
+        document.getElementById('odoTenths').style.transform = `translateY(${(-uTth * (10 + tenthsTarget) * 52).toFixed(2)}px)`;
+
+        const delW = lerp(20, 0, uBar);
+        const pocW = lerp(0, 20, uBar);
+        document.getElementById('rkDel').style.width = `${delW.toFixed(2)}%`;
+        document.getElementById('rkDel').style.opacity = delW < 0.5 ? '0' : '1';
+        document.getElementById('rkPoc').style.width = `${pocW.toFixed(2)}%`;
+        document.getElementById('rkPoc').style.opacity = pocW < 0.8 ? '0' : '1';
+        document.getElementById('reclaimTag').textContent = `−${(totalMb * uBar).toFixed(1)} MB freed`;
+
+        if (dt < 960 && !reduced) requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    };
+
+    resetFreedPanel();
+    renderSandbox();
+  </script>
+</body>
+</html>

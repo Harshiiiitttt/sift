@@ -12,6 +12,41 @@ import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
 import 'package:sift/session.dart';
 import 'package:sift/deck.dart';
+import 'package:sift/browse.dart';
+import 'package:sift/design.dart';
+import 'package:sift/gallery.dart';
+import 'package:sift/media.dart';
+
+// The device's own media listed three times over, as separate items. The files
+// and their thumbnails are real, and the library is as long as a full phone's.
+class Tripled extends Gallery {
+  @override
+  Future<GalleryResult> load({
+    bool ask = false,
+    void Function(List<Media>)? firstPage,
+  }) async {
+    final show = onPage;
+    onPage = null;
+    final real = await super.load(ask: ask, firstPage: firstPage);
+    onPage = show;
+    return (
+      permission: real.permission,
+      albums: real.albums,
+      media: [
+        for (int copy = 0; copy < 3; copy++)
+          for (final m in real.media)
+            Media(
+              m.asset.copyWith(
+                createDateSecond:
+                    m.asset.createDateSecond! - copy * 200 * 24 * 3600,
+              ),
+              m.size,
+              generation: m.generation * 3 + copy,
+            ),
+      ],
+    );
+  }
+}
 
 final binding = WidgetsFlutterBinding.ensureInitialized();
 final frames = <ui.FrameTiming>[];
@@ -70,6 +105,66 @@ Future<void> gesture(Offset p, {bool drag = false}) async {
   );
 }
 
+// Taps through what Home offers, slowly and then quicker than it can settle.
+Future<void> switching([String when = '']) async {
+  final bar = find((w) => w is SlideSwitch);
+  if (bar == null) return mark('home-switch-missing');
+  final labels = (bar.widget as SlideSwitch).labels;
+  mark('home-switch-${labels.join("/").replaceAll(" ", "_")}');
+  for (final (name, pause) in [('settled', 900), ('rapid', 110)]) {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    frames.clear();
+    final times = <int>[];
+    for (int i = 1; i <= 12; i++) {
+      final box =
+          find((w) => w is SlideSwitch)!.findRenderObject()! as RenderBox;
+      final t = Stopwatch()..start();
+      await gesture(
+        box.localToGlobal(
+          Offset(
+            box.size.width * (i % labels.length + .5) / labels.length,
+            box.size.height / 2,
+          ),
+        ),
+      );
+      await binding.endOfFrame;
+      times.add(t.elapsedMicroseconds);
+      await Future<void>.delayed(Duration(milliseconds: pause));
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    debugPrint(
+      'SIFT_PERF home-switch$when-$name first-frame=${times.join(",")}',
+    );
+    report('home-switch$when-$name');
+  }
+}
+
+Future<void> decoding(Sift s) async {
+  final times = <int>[];
+  for (final m in s.media.skip(500).take(30)) {
+    final t = Stopwatch()..start();
+    await precacheImage(Thumbnail(m, 512), binding.rootElement!);
+    times.add(t.elapsedMicroseconds);
+  }
+  times.sort();
+  debugPrint('SIFT_PERF decode p50=${times[15]} p90=${times[27]}');
+}
+
+// How far the scans get on their own while nothing is touched.
+Future<void> scanning(Sift s) async {
+  Future<int> rows(String column) async => Sqflite.firstIntValue(
+    await s.db.rawQuery('SELECT count(*) FROM scans WHERE $column NOT NULL'),
+  )!;
+  final columns = ['visual', 'category', 'hash', 'edge'];
+  final before = [for (final c in columns) await rows(c)];
+  frames.clear();
+  await Future<void>.delayed(const Duration(seconds: 30));
+  final after = [for (final c in columns) await rows(c)];
+  debugPrint(
+    'SIFT_PERF scan-30s ${[for (final (i, c) in columns.indexed) '$c:${before[i]}->${after[i]}'].join(' ')} rss=${ProcessInfo.currentRss}',
+  );
+}
+
 void report(String name) {
   for (final part in [true, false]) {
     final data =
@@ -122,6 +217,68 @@ Future<void> scroll(String name) async {
   report(name);
 }
 
+// What each part of Home costs to draw, on its own behind a moving dot.
+Future<void> pieces(Sift s) async {
+  final parts = <String, Widget>{
+    'nothing': const SizedBox.expand(),
+    'months': HomeMonths(s),
+    'bar': Align(
+      alignment: Alignment.bottomCenter,
+      child: SiftNav(index: 0, select: (_, {velocity = 0}) {}),
+    ),
+    'photo': Center(
+      child: SizedBox(
+        width: 280,
+        height: 300,
+        child: MediaTile(s.media.first, size: 512, radius: 22, duration: false),
+      ),
+    ),
+    'faded photo': Center(
+      child: Opacity(
+        opacity: .5,
+        child: SizedBox(
+          width: 280,
+          height: 300,
+          child: MediaTile(
+            s.media.first,
+            size: 512,
+            radius: 22,
+            duration: false,
+          ),
+        ),
+      ),
+    ),
+  };
+  for (final e in parts.entries) {
+    runApp(
+      ProviderScope(
+        overrides: [siftProvider.overrideWith((ref) => s)],
+        child: MaterialApp(
+          key: ValueKey(e.key),
+          theme: InkSet.dark.theme(),
+          home: Scaffold(
+            body: Stack(
+              children: [
+                RepaintBoundary(child: e.value),
+                const RepaintBoundary(
+                  child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    frames.clear();
+    await Future<void>.delayed(const Duration(seconds: 3));
+    report('piece ${e.key}');
+  }
+}
+
 Future<void> main() async {
   if (!const bool.fromEnvironment('SIFT_BENCH')) {
     throw StateError('Only use on a disposable benchmark device');
@@ -133,6 +290,7 @@ Future<void> main() async {
   final s = await Sift.open(
     factory: databaseFactory,
     path: '${await getDatabasesPath()}/sift-performance.db',
+    gallery: Tripled(),
   );
   s.addListener(
     () => debugPrint(
@@ -164,13 +322,20 @@ Future<void> main() async {
   await waitFor(() => !s.loading);
   mark('indexed-${s.media.length}');
   await Future<void>.delayed(const Duration(seconds: 5));
+  s.discovery.suspendWarmup = true;
+  await Future<void>.delayed(const Duration(seconds: 3));
+  await decoding(s);
+  await switching();
+  s.discovery.suspendWarmup = false;
+  s.discovery.wake();
+  await Future<void>.delayed(const Duration(seconds: 3));
+  await switching('-scanning');
+  await scanning(s);
   int home = 0, library = 0;
-  for (final i in [1, 2, 3, 0, 1, 2, 3, 0]) {
+  for (final i in [1, 2, 0, 2, 1, 0]) {
     final bar = find((w) => w is SiftNav)!;
     final box = bar.findRenderObject()! as RenderBox;
-    final p = box.localToGlobal(
-      Offset(22 + (box.size.width - 44) * (i + .5) / 4, 32),
-    );
+    final p = box.localToGlobal(Offset(box.size.width / 2 + (i - 1) * 94, 32));
     final t = Stopwatch()..start();
     await gesture(p);
     await waitFor(() => find((w) => w is SiftNav && w.index == i) != null);
@@ -221,5 +386,7 @@ Future<void> main() async {
     'duplicates-found-${found()}-${timer.elapsedMilliseconds}ms-scanning-${scan.busy(SmartMode.duplicates)}',
   );
   scan.leave(owner);
+  scan.suspendWarmup = true;
+  await pieces(s);
   mark('done');
 }

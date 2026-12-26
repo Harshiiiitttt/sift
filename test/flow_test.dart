@@ -9,12 +9,11 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/design.dart';
 import 'package:sift/gallery.dart';
-import 'package:sift/effects.dart';
-import 'package:sift/totals.dart';
 import 'package:sift/main.dart';
 import 'package:sift/navigation.dart';
 import 'package:sift/store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support.dart' show slide;
 
 class TutorialImage extends Media {
   TutorialImage(int i)
@@ -87,24 +86,27 @@ void main() {
           matching: find.byKey(ValueKey(index)),
         );
         expect(cardCount(), 3);
-        expect(find.text('1 / 3'), findsOneWidget);
+        expect(find.bySemanticsLabel('Tutorial step 1 of 3'), findsOneWidget);
         await tester.drag(card(0), const Offset(180, 0));
         await tester.pumpAndSettle();
         expect(cardCount(), 2);
-        expect(find.text('Swipe left to mark for deletion'), findsOneWidget);
-        expect(find.text('2 / 3'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Swipe left to mark for deletion'),
+          findsOneWidget,
+        );
+        expect(find.bySemanticsLabel('Tutorial step 2 of 3'), findsOneWidget);
 
         await tester.tap(find.byTooltip('Undo'));
         await tester.pumpAndSettle();
         expect(cardCount(), 3);
-        expect(find.text('Swipe right to keep'), findsOneWidget);
+        expect(find.bySemanticsLabel('Swipe right to keep'), findsOneWidget);
         await tester.drag(card(0), const Offset(180, 0));
         await tester.pumpAndSettle();
         await tester.drag(card(1), const Offset(-180, 0));
         await tester.pumpAndSettle();
         expect(cardCount(), 1);
-        expect(find.text('3 / 3'), findsOneWidget);
-        expect(find.text('Swipe up to favourite'), findsOneWidget);
+        expect(find.bySemanticsLabel('Tutorial step 3 of 3'), findsOneWidget);
+        expect(find.bySemanticsLabel('Swipe up to favourite'), findsOneWidget);
 
         await tester.drag(card(2), const Offset(0, -180));
         if (still) {
@@ -142,7 +144,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Keep'));
       await tester.pumpAndSettle();
-      expect(find.text('2 / 3'), findsOneWidget);
+      expect(find.bySemanticsLabel('Tutorial step 2 of 3'), findsOneWidget);
       await tester.tap(find.text(action));
       await tester.pumpAndSettle();
       expect(find.text('Your gallery stays\non your phone.'), findsOneWidget);
@@ -152,39 +154,7 @@ void main() {
     });
   }
 
-  testWidgets('reduced motion reports only verified deletions', (tester) async {
-    final list = [TutorialImage(0), TutorialImage(1)];
-    Future<void> show(int count, bool done) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MediaQuery(
-              data: const MediaQueryData(disableAnimations: true),
-              child: DeletionStatus(
-                list,
-                MediaTotals(list.take(count)),
-                done,
-                null,
-                () {},
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-    }
-
-    await show(0, false);
-    expect(find.text('Deletion confirmed'), findsNothing);
-    await show(0, true);
-    expect(find.text('No deletions confirmed'), findsOneWidget);
-    await show(1, true);
-    expect(find.text('1 of 2 deleted'), findsOneWidget);
-    expect(find.text('1 photo deleted'), findsOneWidget);
-    await show(2, true);
-    expect(find.text('Deletion confirmed'), findsOneWidget);
-  });
-  testWidgets('onboard with sample images and navigate all four tabs', (
+  testWidgets('onboard with sample images and navigate every page', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -245,7 +215,10 @@ void main() {
     await capture('welcome');
     await tester.tap(find.byTooltip('Keep'));
     await tester.pumpAndSettle();
-    expect(find.text('Swipe left to mark for deletion'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Swipe left to mark for deletion'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
@@ -256,6 +229,24 @@ void main() {
     expect(find.byType(SiftNav), findsOneWidget);
     await capture('home');
     for (final tab in ['Clean', 'Library', 'Settings', 'Home']) {
+      if (tab == 'Settings') {
+        // A page of its own, over the tabs and their bar.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SiftNav),
+            matching: find.text('Home'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SiftNav), findsNothing);
+        expect(tester.takeException(), isNull);
+        await capture(tab);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        continue;
+      }
       await tester.tap(
         find.descendant(of: find.byType(SiftNav), matching: find.text(tab)),
       );
@@ -263,6 +254,16 @@ void main() {
       expect(tester.takeException(), isNull);
       if (tab != 'Home') await capture(tab);
       if (tab == 'Library') {
+        await tester.tap(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == 'Square grid layout',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+        );
+        await tester.pumpAndSettle();
         final origin = tester.getTopLeft(find.byType(GridView));
         final drag = await tester.startGesture(origin + const Offset(50, 60));
         await tester.pump(const Duration(milliseconds: 650));
@@ -280,7 +281,7 @@ void main() {
       }
     }
     await tester.runAsync(() async {
-      await tester.tap(find.text('Start sifting'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Start sifting'));
       await Future<void>.delayed(const Duration(milliseconds: 250));
     });
     await tester.pumpAndSettle();
@@ -299,18 +300,17 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(320, 568);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Pending deletions'));
+    await tester.tap(find.byTooltip('Review marked items'));
     await tester.pumpAndSettle();
     expect(find.byType(SiftNav), findsNothing);
     await capture('review');
-    await tester.tap(find.text('Deselect all'));
+    await tester.tap(find.byTooltip('Deselect all'));
     await tester.pumpAndSettle();
     expect(find.text('0 selected'), findsOneWidget);
     await tester.tap(find.byTooltip('Select').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete selected (1)'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('Slide to delete 1 photo'), findsOneWidget);
+    await slide(tester, .4);
     await tester.pumpAndSettle();
     expect(s.pending.length, 2);
     expect(s.deleted, 0);
@@ -318,7 +318,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Statistics'));
     await tester.pumpAndSettle();
-    expect(find.text('2 media reviewed'), findsOneWidget);
+    expect(find.textContaining('2 of '), findsOneWidget);
     await capture('statistics');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

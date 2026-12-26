@@ -1,7 +1,12 @@
 import 'dart:math' as math;
+import 'package:flutter/cupertino.dart'
+    show CupertinoPageTransition, CupertinoRouteTransitionMixin;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'icons.dart';
 
 class InkSet {
   final Color bg, surface, lime, text, muted, coral, line, gold;
@@ -43,10 +48,34 @@ class InkSet {
       this == dark ? const Color(0xff1e281b) : const Color(0xffeaf2e5);
   Color get leafText => this == dark ? lime : const Color(0xff2e501f);
   Color get blush =>
-      this == dark ? const Color(0xff231717) : const Color(0xfffdf0f0);
+      this == dark ? const Color(0xff261818) : const Color(0xfff4e6e5);
   Color get dangerText => this == dark ? coral : const Color(0xffb83232);
   Color get dangerLine =>
       this == dark ? coral.withValues(alpha: .27) : const Color(0xfff5caca);
+  // Filled destructive button. Light coral is too pale behind white text.
+  Color get danger =>
+      this == dark ? const Color(0xffd23f3f) : const Color(0xffc93636);
+  Color get onDanger => Colors.white;
+  // A calm dark pill for work in progress, in both themes.
+  Color get night =>
+      this == dark ? const Color(0xff262626) : const Color(0xff171a16);
+  // The raised part of a recessed control.
+  Color get raised => this == dark ? const Color(0xff383838) : surface;
+  // Flat recessed surfaces: tiles, search and quiet buttons.
+  Color get well =>
+      this == dark ? const Color(0xff181818) : const Color(0xffeceee8);
+  // Behind a selected photo as it shrinks.
+  Color get mat =>
+      this == dark ? const Color(0xff232323) : const Color(0xffe2e5dd);
+  // The video share of the storage bar.
+  Color get sand =>
+      this == dark ? const Color(0xff7f7354) : const Color(0xffc5b48a);
+  Color get track => text.withValues(alpha: .1);
+  // Laid over photos that stand behind another.
+  Color get veil => bg.withValues(alpha: this == dark ? .24 : .28);
+  // Selection drawn on top of photos, the same in both themes.
+  Color get pick => Colors.white;
+  Color get onPick => const Color(0xff141414);
   InkSet get onMedia => dark;
   SystemUiOverlayStyle get overlay =>
       (this == dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
@@ -57,6 +86,9 @@ class InkSet {
                 ? Brightness.light
                 : Brightness.dark,
           );
+  // The groove of a slider that deletes.
+  Color get groove =>
+      this == dark ? const Color(0xff352020) : const Color(0xfff4dedc);
   Color get scrim => Colors.black.withValues(alpha: .64);
   List<BoxShadow>? get shadow => this == light
       ? const [
@@ -157,9 +189,20 @@ class InkSet {
 // which returns zero while Reduce Motion is on.
 abstract final class Motion {
   static const press = Duration(milliseconds: 100);
+  static const spring = Duration(milliseconds: 240);
   static const badge = Duration(milliseconds: 210);
   static const filter = Duration(milliseconds: 200);
+  // A photo being picked, and one opening into a session and returning from it.
+  static const pick = Duration(milliseconds: 160);
+  static const dealOut = Duration(milliseconds: 440);
+  static const dealIn = Duration(milliseconds: 320);
+  static const toTop = Duration(milliseconds: 300);
   static const photoExpand = Duration(milliseconds: 310);
+  static const tab = Duration(milliseconds: 350);
+  // A filter filling in, the ones around it making room, and the photos after.
+  static const chip = Duration(milliseconds: 200);
+  static const reorder = Duration(milliseconds: 240);
+  static const regroup = Duration(milliseconds: 220);
   static const sheet = Duration(milliseconds: 280);
   static const undo = Duration(milliseconds: 360);
   static const progress = Duration(milliseconds: 420);
@@ -187,6 +230,56 @@ extension Design on BuildContext {
   bool get still => MediaQuery.disableAnimationsOf(this);
 }
 
+// A page beside the tabs. It slides in from the right as they do, pushing the
+// page before it aside, and follows a finger back from the left edge.
+class SlidePage<T> extends Page<T> {
+  const SlidePage({super.key, required this.child});
+  final Widget child;
+  @override
+  Route<T> createRoute(BuildContext context) =>
+      _SlideRoute(this, context.time(Motion.tab));
+}
+
+class _SlideRoute<T> extends PageRoute<T>
+    with CupertinoRouteTransitionMixin<T> {
+  _SlideRoute(SlidePage<T> page, this.transitionDuration)
+    : super(settings: page);
+  @override
+  final Duration transitionDuration;
+  @override
+  Widget buildContent(BuildContext context) => (settings as SlidePage<T>).child;
+  @override
+  String? get title => null;
+  @override
+  bool get maintainState => true;
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      CupertinoPageTransition.delegatedTransition;
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    // Reduce Motion is among the settings, so it can change before leaving.
+    controller
+      ?..duration = context.time(Motion.tab)
+      ..reverseDuration = context.time(Motion.tab);
+    return super.buildTransitions(
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
+}
+
+// Opens [page] beside this one, moving as the pages of the router do.
+Future<T?> beside<T>(BuildContext context, Widget page) => Navigator.of(
+  context,
+).push<T>(SlidePage<T>(child: page).createRoute(context));
+
 TextStyle style(double size, [double weight = 500, Color? color]) => TextStyle(
   fontFamily: 'Inter',
   fontSize: size,
@@ -196,6 +289,12 @@ TextStyle style(double size, [double weight = 500, Color? color]) => TextStyle(
   letterSpacing: size >= 24 ? -size * .042 : -size * .012,
   height: 1.28,
 );
+
+extension Tabular on TextStyle {
+  TextStyle get tabular =>
+      copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
+}
+
 const gutter = EdgeInsets.symmetric(horizontal: 20);
 const gap = SizedBox(height: 16);
 const space = SizedBox(width: 12);
@@ -206,18 +305,29 @@ class Mark extends StatelessWidget {
   @override
   Widget build(BuildContext context) => CustomPaint(
     size: Size.square(size),
-    painter: _SiftPainter(context.ink.lime),
+    painter: MarkPainter(context.ink.lime),
   );
 }
 
-class _SiftPainter extends CustomPainter {
-  _SiftPainter(this.tint);
+class MarkPainter extends CustomPainter {
+  const MarkPainter(this.tint, {this.apart = 0, this.turn = 0});
   final Color tint;
+  // How far its two halves are from meeting, from 0 to 1, and turns made.
+  final double apart, turn;
   @override
   void paint(Canvas canvas, Size s) {
     canvas.scale(s.width / 100);
     final p = Paint()..color = tint;
+    if (turn != 0) {
+      canvas
+        ..translate(50, 50)
+        ..rotate(2 * math.pi * turn)
+        ..translate(-50, -50);
+    }
     for (var i = 0; i < 2; i++) {
+      canvas
+        ..save()
+        ..translate(22 * apart, -34 * apart);
       canvas.drawRRect(
         RRect.fromLTRBR(35, 6, 99, 34, const Radius.circular(14)),
         p,
@@ -232,13 +342,15 @@ class _SiftPainter extends CustomPainter {
           ..close(),
         p,
       );
+      canvas.restore();
       canvas.translate(100, 100);
       canvas.rotate(math.pi);
     }
   }
 
   @override
-  bool shouldRepaint(_SiftPainter old) => old.tint != tint;
+  bool shouldRepaint(MarkPainter old) =>
+      old.tint != tint || old.apart != apart || old.turn != turn;
 }
 
 class Heading extends StatelessWidget {
@@ -270,6 +382,7 @@ class MainButton extends StatelessWidget {
     this.icon,
     this.danger = false,
     this.count,
+    this.height = 54,
   });
   final String label;
   final IconData? icon;
@@ -277,6 +390,7 @@ class MainButton extends StatelessWidget {
   final bool danger;
   // Shown after the label in parentheses, and rolls when it changes.
   final int? count;
+  final double height;
   @override
   Widget build(BuildContext context) => SizedBox(
     width: double.infinity,
@@ -293,6 +407,7 @@ class MainButton extends StatelessWidget {
                 foregroundColor: context.ink.contrast,
               )
             : FilledButton.styleFrom(
+                minimumSize: Size(48, height),
                 backgroundColor: context.ink.lime,
                 foregroundColor: context.ink.contrast,
               ),
@@ -383,8 +498,191 @@ class _PressState extends State<Press> {
     },
     child: AnimatedScale(
       scale: down && widget.enabled && !context.still ? .97 : 1,
-      duration: context.time(Motion.press),
+      // Gives under the finger at once, and springs back when let go.
+      duration: context.time(down ? Motion.press : Motion.spring),
+      curve: down ? Curves.easeOut : Curves.easeOutBack,
       child: widget.child,
+    ),
+  );
+}
+
+// Moves to each new [target] on a quick spring, which keeps its speed when the
+// target changes on the way. With [from], it also plays when first shown.
+class Spring extends StatefulWidget {
+  const Spring(this.target, this.builder, {super.key, this.from});
+  final double target;
+  final double? from;
+  final Widget Function(BuildContext context, double value) builder;
+  @override
+  State<Spring> createState() => _SpringState();
+}
+
+class _SpringState extends State<Spring> with SingleTickerProviderStateMixin {
+  late final at = AnimationController.unbounded(
+    vsync: this,
+    value: widget.from ?? widget.target,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (at.value != widget.target && !at.isAnimating) go();
+  }
+
+  @override
+  void didUpdateWidget(Spring old) {
+    super.didUpdateWidget(old);
+    if (old.target != widget.target) go();
+  }
+
+  void go() {
+    if (context.still) {
+      at.value = widget.target;
+      return;
+    }
+    at.animateWith(
+      SpringSimulation(
+        const SpringDescription(mass: 1, stiffness: 2000, damping: 54),
+        at.value,
+        widget.target,
+        at.isAnimating ? at.velocity : 0,
+        tolerance: const Tolerance(distance: .004, velocity: .1),
+        snapToEnd: true,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    at.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: at,
+    builder: (context, _) => widget.builder(context, at.value),
+  );
+}
+
+// Brings its child in over part of a longer movement.
+class Entrance extends StatelessWidget {
+  const Entrance(
+    this.animation, {
+    super.key,
+    required this.begin,
+    this.end = 1,
+    this.dy = 10,
+    required this.child,
+  });
+  final Animation<double>? animation;
+  final double begin, end, dy;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => animation == null
+      ? child
+      : AnimatedBuilder(
+          animation: animation!,
+          child: child,
+          builder: (_, child) {
+            final t = Interval(
+              begin,
+              end,
+              curve: Curves.easeOutCubic,
+            ).transform(animation!.value.clamp(0.0, 1.0));
+            return Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(0, dy * (1 - t)),
+                child: child,
+              ),
+            );
+          },
+        );
+}
+
+// Says that photos were picked or let go, so only those need drawing again.
+class Picks extends ChangeNotifier {
+  void changed() => notifyListeners();
+}
+
+// Rebuilds one photo of many, and only when its own choice changes. [flipped]
+// tells one just chosen from one that scrolled into view already chosen.
+class Pickable extends StatefulWidget {
+  const Pickable({
+    super.key,
+    required this.picks,
+    required this.picked,
+    required this.builder,
+  });
+  final Picks picks;
+  final bool Function() picked;
+  final Widget Function(BuildContext context, bool picked, bool flipped)
+  builder;
+  @override
+  State<Pickable> createState() => _PickableState();
+}
+
+class _PickableState extends State<Pickable> {
+  late bool last = widget.picked();
+  bool flipped = false;
+
+  void check() {
+    if (widget.picked() != last) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.picks.addListener(check);
+  }
+
+  @override
+  void didUpdateWidget(Pickable old) {
+    super.didUpdateWidget(old);
+    if (old.picks == widget.picks) return;
+    old.picks.removeListener(check);
+    widget.picks.addListener(check);
+  }
+
+  @override
+  void dispose() {
+    widget.picks.removeListener(check);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = widget.picked();
+    if (now != last) flipped = true;
+    last = now;
+    return widget.builder(context, now, flipped);
+  }
+}
+
+// A thin line around a photo while it is picked.
+class PickEdge extends StatelessWidget {
+  const PickEdge(
+    this.active, {
+    super.key,
+    required this.color,
+    this.radius = 0,
+  });
+  final bool active;
+  final Color color;
+  final double radius;
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: AnimatedOpacity(
+      opacity: active ? 1 : 0,
+      duration: context.time(Motion.pick),
+      curve: Curves.easeOutCubic,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: color, width: 2),
+        ),
+      ),
     ),
   );
 }
@@ -400,6 +698,7 @@ class Roll extends StatelessWidget {
     this.textAlign,
     this.intro = false,
     this.duration = Motion.progress,
+    this.maxLines,
   });
   final int value;
   final String Function(int value) format;
@@ -407,6 +706,7 @@ class Roll extends StatelessWidget {
   final TextAlign? textAlign;
   final bool intro;
   final Duration duration;
+  final int? maxLines;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: intro ? 0 : null, end: value.toDouble()),
@@ -416,6 +716,8 @@ class Roll extends StatelessWidget {
       format(v.round()),
       semanticsLabel: format(value),
       textAlign: textAlign,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
       style: (style ?? const TextStyle()).copyWith(
         fontFeatures: const [FontFeature.tabularFigures()],
       ),
@@ -459,6 +761,685 @@ class Panel extends StatelessWidget {
   }
 }
 
+// A flat recessed tile, without a border or shadow.
+class Well extends StatelessWidget {
+  const Well({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(12),
+    this.radius = 16,
+    this.onTap,
+  });
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(padding: padding, child: child);
+    final tile = Material(
+      animationDuration: Duration.zero,
+      color: context.ink.well,
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
+      child: onTap == null
+          ? content
+          : Semantics(
+              button: true,
+              child: InkWell(onTap: onTap, child: content),
+            ),
+    );
+    return onTap == null ? tile : Press(child: tile);
+  }
+}
+
+// The secondary button beside a MainButton.
+class WellButton extends StatelessWidget {
+  const WellButton(this.label, this.onTap, {super.key});
+  final String label;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) => Press(
+    enabled: onTap != null,
+    child: FilledButton(
+      onPressed: onTap,
+      style: FilledButton.styleFrom(
+        backgroundColor: context.ink.well,
+        foregroundColor: context.ink.text,
+        minimumSize: const Size(48, 48),
+        textStyle: style(15, 600),
+      ),
+      child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
+    ),
+  );
+}
+
+// A section title on the canvas. The row is 44 high so its link is easy to hit,
+// which also sets the space around the title.
+class SectionHead extends StatelessWidget {
+  const SectionHead(
+    this.title, {
+    super.key,
+    this.note,
+    this.tail,
+    this.link,
+    this.quiet = false,
+    this.onTap,
+  });
+  final String title;
+  // Plain text on the right, or a [link] that can be tapped.
+  final String? note, link;
+  // Follows the note, which gives way to it unless text is very large.
+  final String? tail;
+  final bool quiet;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final roomy = MediaQuery.textScalerOf(context).scale(10) <= 13;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 0, link == null ? 20 : 12, 0),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Row(
+          children: [
+            Semantics(
+              header: true,
+              child: Text(title, style: style(16, 600, c.text)),
+            ),
+            space,
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: link != null
+                    ? TextButton(
+                        onPressed: onTap,
+                        style: TextButton.styleFrom(
+                          foregroundColor: quiet ? c.muted : c.lime,
+                          minimumSize: const Size(44, 44),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          textStyle: style(14, 550).tabular,
+                        ),
+                        child: Text(
+                          link!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      )
+                    : note != null
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              roomy ? note! : '$note${tail ?? ""}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style(13, 500, c.muted).tabular,
+                            ),
+                          ),
+                          if (roomy && tail != null)
+                            Text(
+                              tail!,
+                              maxLines: 1,
+                              style: style(13, 500, c.muted).tabular,
+                            ),
+                        ],
+                      )
+                    : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+typedef Shares = (double, double, double);
+
+class _SharesTween extends Tween<Shares> {
+  _SharesTween({super.end});
+  @override
+  Shares lerp(double t) {
+    final a = begin!, b = end!;
+    double at(double x, double y) => x + (y - x) * t;
+    return (at(a.$1, b.$1), at(a.$2, b.$2), at(a.$3, b.$3));
+  }
+}
+
+// Up to three shares of a whole, side by side. Empty ones take no room, and a
+// bar with nothing in it is a plain track.
+class SplitBar extends StatelessWidget {
+  const SplitBar(
+    this.shares,
+    this.colors, {
+    super.key,
+    this.height = 5,
+    this.reveal = 1,
+    required this.label,
+  });
+  final Shares shares;
+  final (Color, Color, Color) colors;
+  final double height;
+  // How much of it has swept in from the left.
+  final double reveal;
+  final String label;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    child: TweenAnimationBuilder<Shares>(
+      tween: _SharesTween(end: shares),
+      duration: context.time(Motion.progress),
+      curve: Curves.easeOutCubic,
+      builder: (context, v, _) => CustomPaint(
+        size: Size(double.infinity, height),
+        painter: _SplitPainter(v, colors, context.ink.line, reveal),
+      ),
+    ),
+  );
+}
+
+class _SplitPainter extends CustomPainter {
+  const _SplitPainter(this.shares, this.colors, this.track, this.reveal);
+  final Shares shares;
+  final (Color, Color, Color) colors;
+  final Color track;
+  final double reveal;
+  @override
+  void paint(Canvas canvas, Size size) {
+    void bar(double x, double width, Color color) => canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, 0, width, size.height),
+        Radius.circular(size.height),
+      ),
+      Paint()..color = color,
+    );
+    final parts = [
+      (shares.$1, colors.$1),
+      (shares.$2, colors.$2),
+      (shares.$3, colors.$3),
+    ].where((e) => e.$1 > 0).toList();
+    if (parts.isEmpty) return bar(0, size.width, track);
+    if (reveal < 1) {
+      bar(0, size.width, track);
+      canvas.clipRect(Rect.fromLTWH(0, 0, size.width * reveal, size.height));
+    }
+    final sum = parts.fold(0.0, (n, e) => n + e.$1);
+    // Each part is at least a dot, and the rest is divided by share.
+    final free =
+        size.width - 3 * (parts.length - 1) - size.height * parts.length;
+    double x = 0;
+    for (final (share, color) in parts) {
+      final width = size.height + free * share / sum;
+      bar(x, width, color);
+      x += width + 3;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SplitPainter old) =>
+      old.shares != shares ||
+      old.colors != colors ||
+      old.track != track ||
+      old.reveal != reveal;
+}
+
+// Choices in a recessed capsule, with a raised one sliding between them. The
+// slide is the only answer to a tap.
+class SlideSwitch extends StatelessWidget {
+  const SlideSwitch(
+    this.labels,
+    this.index,
+    this.select, {
+    super.key,
+    this.icons,
+    this.height = 38,
+    this.size = 13.5,
+    this.track,
+    this.hint,
+    this.iconsOnly = false,
+  });
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> select;
+  final List<Widget>? icons;
+  // As drawn. The target is never less than 44 high.
+  final double height, size;
+  final Color? track;
+  // What tapping the chosen one again does, for screen readers.
+  final String? hint;
+  // Draws no words. The labels still name each choice for screen readers.
+  final bool iconsOnly;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final time = context.time(const Duration(milliseconds: 220));
+    final tall = math.max(44.0, height);
+    return SizedBox(
+      height: tall,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: (tall - height) / 2,
+            bottom: (tall - height) / 2,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: const StadiumBorder(),
+                color: track ?? c.well,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: AnimatedAlign(
+                  duration: time,
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment(-1 + 2 * index / (labels.length - 1), 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / labels.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        shape: const StadiumBorder(),
+                        color: c.raised,
+                        shadows: c.shadow,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (final (i, label) in labels.indexed)
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: i == index,
+                    label: label,
+                    hint: i == index ? hint : null,
+                    onTap: () => select(i),
+                    excludeSemantics: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => select(i),
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              children: [
+                                if (icons != null) ...[
+                                  IconTheme(
+                                    data: IconThemeData(
+                                      size: size + 1,
+                                      color: i == index ? c.text : c.muted,
+                                    ),
+                                    child: icons![i],
+                                  ),
+                                  if (!iconsOnly) const SizedBox(width: 5),
+                                ],
+                                if (!iconsOnly)
+                                  // Only the colour eases. A weight on the
+                                  // way to another would have every frame
+                                  // draw its letters anew.
+                                  TweenAnimationBuilder<Color?>(
+                                    tween: ColorTween(
+                                      end: i == index ? c.text : c.muted,
+                                    ),
+                                    duration: time,
+                                    builder: (_, color, _) => Text(
+                                      label,
+                                      style: style(
+                                        size,
+                                        i == index ? 600 : 550,
+                                        color,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Two or three short choices, each as wide as its word, in a 30 high capsule.
+class Segments extends StatelessWidget {
+  const Segments(this.labels, this.index, this.select, {super.key});
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> select;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final tall = math.max(
+      30.0,
+      MediaQuery.textScalerOf(context).scale(12.5) * 1.28 + 12,
+    );
+    final target = math.max(44.0, tall);
+    return SizedBox(
+      height: target,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: (target - tall) / 2,
+            bottom: (target - tall) / 2,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: const StadiumBorder(),
+                color: c.well,
+              ),
+            ),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (i, label) in labels.indexed)
+                Semantics(
+                  button: true,
+                  selected: i == index,
+                  label: label,
+                  onTap: () => select(i),
+                  excludeSemantics: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => select(i),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: 44,
+                        minHeight: target,
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        child: AnimatedContainer(
+                          duration: context.time(Motion.filter),
+                          curve: Curves.easeOutCubic,
+                          height: tall - 4,
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: ShapeDecoration(
+                            shape: const StadiumBorder(),
+                            color: i == index
+                                ? c.raised
+                                : c.raised.withValues(alpha: 0),
+                            shadows: i == index ? c.shadow : null,
+                          ),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              style: style(
+                                12.5,
+                                i == index ? 600 : 550,
+                                i == index ? c.text : c.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// A plain accent word that acts, such as 'Select'.
+class QuietAction extends StatelessWidget {
+  const QuietAction(this.label, this.onTap, {super.key, this.size = 14});
+  final String label;
+  final VoidCallback? onTap;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: c.lime,
+        disabledForegroundColor: c.muted,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: Colors.transparent,
+        minimumSize: const Size(44, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        textStyle: style(size, 600),
+      ),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.4,
+        child: Text(label, maxLines: 1),
+      ),
+    );
+  }
+}
+
+// A back chevron with the title beside it, and at most one action.
+AppBar quietBar(
+  BuildContext context,
+  String title, {
+  String? action,
+  VoidCallback? onAction,
+  List<Widget> actions = const [],
+}) => AppBar(
+  toolbarHeight: 56,
+  leadingWidth: 52,
+  titleSpacing: 0,
+  centerTitle: false,
+  leading: backControl(context, quiet: true),
+  title: MediaQuery.withClampedTextScaling(
+    maxScaleFactor: 1.5,
+    child: Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style(22, 650, context.ink.text),
+    ),
+  ),
+  actions: [...actions, if (action != null) QuietAction(action, onAction)],
+);
+
+// A size that leads a page, on one line, with a quiet word after it.
+class BigFigure extends StatelessWidget {
+  const BigFigure(this.value, {super.key, this.word});
+  final String value;
+  final String? word;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text.rich(
+        TextSpan(
+          text: value,
+          children: [
+            if (word != null)
+              TextSpan(
+                text: ' $word',
+                style: style(14, 450, c.muted).copyWith(letterSpacing: 0),
+              ),
+          ],
+        ),
+        maxLines: 1,
+        softWrap: false,
+        style: style(34, 650, c.text).copyWith(height: 1.16).tabular,
+      ),
+    );
+  }
+}
+
+// Pills over the end of a page, with nothing drawn behind them. Give it to
+// Scaffold.bottomNavigationBar with extendBody, so snackbars stay above it.
+class FloatingDock extends StatelessWidget {
+  const FloatingDock({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    minimum: const EdgeInsets.only(bottom: 16),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: child,
+      ),
+    ),
+  );
+}
+
+enum PillTone { accent, danger, plain }
+
+class DockPill extends StatelessWidget {
+  const DockPill(
+    this.label,
+    this.onTap, {
+    super.key,
+    this.tone = PillTone.accent,
+    this.arrow = false,
+  });
+  final String label;
+  final VoidCallback? onTap;
+  final PillTone tone;
+  final bool arrow;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final (fill, ink) = switch (tone) {
+      PillTone.accent => (c.lime, c.contrast),
+      PillTone.danger => (c.danger, c.onDanger),
+      PillTone.plain => (c.surface, c.text),
+    };
+    return Press(
+      enabled: onTap != null,
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          shape: const StadiumBorder(),
+          shadows: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: .16),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: FilledButton(
+          onPressed: onTap,
+          style: FilledButton.styleFrom(
+            backgroundColor: fill,
+            foregroundColor: ink,
+            // Opaque, because photos pass underneath.
+            disabledBackgroundColor: Color.alphaBlend(
+              c.bg.withValues(alpha: .4),
+              fill,
+            ),
+            disabledForegroundColor: ink,
+            minimumSize: const Size(56, 52),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            side: tone == PillTone.plain ? BorderSide(color: c.line) : null,
+            textStyle: style(15, 650).tabular,
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (tone == PillTone.danger) ...[
+                  const SiftIcon(Glyph.trash, size: 18),
+                  const SizedBox(width: 8),
+                ],
+                Text(label, maxLines: 1),
+                if (arrow) ...[
+                  const SizedBox(width: 8),
+                  const Icon(LucideIcons.arrowRight, size: 18),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// How small a picked photo is drawn.
+const pickedScale = .965;
+
+// Whether a photo is picked: a white check that springs up, or an empty ring.
+class PickMark extends StatelessWidget {
+  const PickMark(this.active, {super.key, this.pop = false});
+  final bool active;
+  // Plays when first shown too, because the photo was picked just now.
+  final bool pop;
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ink;
+    final check = DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: c.pick,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: .28),
+            blurRadius: 6,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Center(child: Icon(LucideIcons.check, size: 16, color: c.onPick)),
+    );
+    final ring = DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.black.withValues(alpha: .24),
+        border: Border.all(color: c.pick, width: 1.5),
+      ),
+    );
+    return SizedBox.square(
+      dimension: 24,
+      child: Spring(
+        active ? 1 : 0,
+        from: !pop
+            ? null
+            : active
+            ? 0
+            : 1,
+        (_, t) {
+          final shown = t.clamp(0.0, 1.0);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (shown < 1) Opacity(opacity: 1 - shown, child: ring),
+              if (shown > 0)
+                Opacity(
+                  opacity: shown,
+                  child: Transform.scale(scale: .55 + .45 * t, child: check),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 class GroupCard extends StatelessWidget {
   const GroupCard(this.rows, {super.key});
   final List<Widget> rows;
@@ -476,27 +1457,6 @@ class GroupCard extends StatelessWidget {
   );
 }
 
-class Dock extends StatelessWidget {
-  const Dock({super.key, required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: context.ink.surface,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      border: Border.all(color: context.ink.line),
-      boxShadow: context.ink.shadow,
-    ),
-    child: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: child,
-      ),
-    ),
-  );
-}
-
 class RoundButton extends StatelessWidget {
   const RoundButton({
     super.key,
@@ -505,12 +1465,15 @@ class RoundButton extends StatelessWidget {
     required this.onPressed,
     this.count = 0,
     this.dot = false,
+    this.quiet = false,
   });
   final Widget icon;
   final String tooltip;
   final VoidCallback? onPressed;
   final int count;
   final bool dot;
+  // Only the icon, without a circle or border.
+  final bool quiet;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
@@ -519,17 +1482,31 @@ class RoundButton extends StatelessWidget {
       child: IconButton(
         tooltip: tooltip,
         onPressed: onPressed,
-        iconSize: 21,
+        iconSize: 22,
         style: IconButton.styleFrom(
           animationDuration: Duration.zero,
           fixedSize: const Size.square(44),
-          backgroundColor: c.surface,
+          backgroundColor: quiet ? Colors.transparent : c.surface,
           foregroundColor: c.text,
-          side: BorderSide(color: c.line),
+          side: quiet ? BorderSide.none : BorderSide(color: c.line),
         ),
         icon: icon,
       ),
     );
+    if (quiet && dot) {
+      return Stack(
+        children: [
+          button,
+          Positioned(
+            top: 11,
+            right: 9,
+            child: IgnorePointer(
+              child: CircleAvatar(radius: 3, backgroundColor: c.lime),
+            ),
+          ),
+        ],
+      );
+    }
     return count == 0 && !dot
         ? button
         : Badge(
@@ -544,9 +1521,10 @@ class RoundButton extends StatelessWidget {
   }
 }
 
-Widget backControl(BuildContext context) => Center(
+Widget backControl(BuildContext context, {bool quiet = false}) => Center(
   child: RoundButton(
-    icon: const Icon(LucideIcons.chevronLeft),
+    quiet: quiet,
+    icon: const SiftIcon(Glyph.back),
     tooltip: MaterialLocalizations.of(context).backButtonTooltip,
     onPressed: () => Navigator.maybePop(context),
   ),
@@ -606,8 +1584,15 @@ class Pill extends StatelessWidget {
 
 // Collapses its child's height and opacity together.
 class Reveal extends StatelessWidget {
-  const Reveal({super.key, required this.visible, required this.child});
+  const Reveal({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.sideways = false,
+  });
   final bool visible;
+  // Collapses its width rather than its height.
+  final bool sideways;
   final Widget child;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
@@ -619,8 +1604,9 @@ class Reveal extends StatelessWidget {
         ? const SizedBox.shrink()
         : ClipRect(
             child: Align(
-              alignment: Alignment.topCenter,
-              heightFactor: v,
+              alignment: sideways ? Alignment.center : Alignment.topCenter,
+              heightFactor: sideways ? null : v,
+              widthFactor: sideways ? v : null,
               child: Opacity(opacity: v, child: child),
             ),
           ),
@@ -633,9 +1619,15 @@ class FilterPill extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onTap,
+    this.count,
+    this.strong = false,
   });
   final String label;
   final bool selected;
+  // Full-strength text while unselected, as pills with a count have.
+  final bool strong;
+  // How many it shows, more quietly after the label.
+  final int? count;
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
@@ -645,20 +1637,61 @@ class FilterPill extends StatelessWidget {
       button: true,
       child: InkWell(
         customBorder: const StadiumBorder(),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: context.time(Motion.filter),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          decoration: ShapeDecoration(
-            shape: StadiumBorder(
-              side: BorderSide(color: selected ? c.lime : c.line),
+        // Drawn 34 high inside a 44 high target.
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: AnimatedContainer(
+            duration: context.time(Motion.filter),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: ShapeDecoration(
+              shape: const StadiumBorder(),
+              color: selected ? c.lime : c.well,
             ),
-            color: selected ? c.lime : c.surface,
-          ),
-          child: Text(
-            label,
-            style: style(13, 550, selected ? c.contrast : c.text),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: count == null
+                  ? Text(
+                      label,
+                      style: style(
+                        14,
+                        600,
+                        selected
+                            ? c.contrast
+                            : strong
+                            ? c.text
+                            : c.muted,
+                      ),
+                    )
+                  : Text.rich(
+                      TextSpan(
+                        text: label,
+                        children: [
+                          TextSpan(
+                            text:
+                                '  ${NumberFormat.decimalPattern().format(count)}',
+                            style: style(
+                              13,
+                              500,
+                              selected
+                                  ? c.contrast.withValues(alpha: .85)
+                                  : c.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      style: style(
+                        14,
+                        600,
+                        selected ? c.contrast : c.text,
+                      ).tabular,
+                    ),
+            ),
           ),
         ),
       ),
@@ -670,32 +1703,25 @@ class Meter extends StatelessWidget {
   const Meter(
     this.value, {
     super.key,
-    this.ring = false,
     this.thickness = 8,
     this.live = false,
+    this.track,
   });
   final double value;
-  final bool ring;
   final double thickness;
   // Follows a finger or another animation, without easing of its own.
   final bool live;
+  final Color? track;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(end: value.clamp(0, 1)),
     duration: live ? Duration.zero : context.time(Motion.progress),
     curve: Curves.easeOutCubic,
-    builder: (context, v, _) => ring
-        ? CircularProgressIndicator(
-            value: v,
-            strokeWidth: 4,
-            strokeCap: StrokeCap.round,
-            backgroundColor: context.ink.line,
-          )
-        : LinearProgressIndicator(
-            value: v,
-            minHeight: thickness,
-            backgroundColor: context.ink.soft,
-          ),
+    builder: (context, v, _) => LinearProgressIndicator(
+      value: v,
+      minHeight: thickness,
+      backgroundColor: track ?? context.ink.soft,
+    ),
   );
 }
 

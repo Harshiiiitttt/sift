@@ -11,12 +11,22 @@ class PreviewCache {
   static final _dir = Directory('${Directory.systemTemp.path}/sift-preview-v1');
   static int _epoch = 0, _written = 0;
   static bool _trimming = false;
-  static Future<Uint8List?> read(Media media, int side) async {
-    final epoch = _epoch;
+  static File _file(Media media, int side) {
     final digest = sha256.convert(
       utf8.encode('${media.key}/${media.size}/${media.generation}/$side'),
     );
-    final file = File('${_dir.path}/$digest');
+    return File('${_dir.path}/$digest');
+  }
+
+  // Saves a preview a scan has already read, so its page opens with it.
+  static Future<void> keep(Media media, int side, Uint8List data) async {
+    final file = _file(media, side), epoch = _epoch;
+    if (!await file.exists()) await _put(file, data, epoch);
+  }
+
+  static Future<Uint8List?> read(Media media, int side) async {
+    final epoch = _epoch;
+    final file = _file(media, side);
     try {
       if (await file.exists()) {
         final data = await file.readAsBytes();

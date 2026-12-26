@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/cupertino.dart'
     show CupertinoPageTransition, CupertinoRouteTransitionMixin;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -70,6 +71,8 @@ class InkSet {
   Color get sand =>
       this == dark ? const Color(0xff7f7354) : const Color(0xffc5b48a);
   Color get track => text.withValues(alpha: .1);
+  // Laid over photos that stand behind another.
+  Color get veil => bg.withValues(alpha: this == dark ? .24 : .28);
   // Selection drawn on top of photos, the same in both themes.
   Color get pick => Colors.white;
   Color get onPick => const Color(0xff141414);
@@ -83,6 +86,9 @@ class InkSet {
                 ? Brightness.light
                 : Brightness.dark,
           );
+  // The groove of a slider that deletes.
+  Color get groove =>
+      this == dark ? const Color(0xff352020) : const Color(0xfff4dedc);
   Color get scrim => Colors.black.withValues(alpha: .64);
   List<BoxShadow>? get shadow => this == light
       ? const [
@@ -183,10 +189,20 @@ class InkSet {
 // which returns zero while Reduce Motion is on.
 abstract final class Motion {
   static const press = Duration(milliseconds: 100);
+  static const spring = Duration(milliseconds: 240);
   static const badge = Duration(milliseconds: 210);
   static const filter = Duration(milliseconds: 200);
+  // A photo being picked, and one opening into a session and returning from it.
+  static const pick = Duration(milliseconds: 160);
+  static const dealOut = Duration(milliseconds: 440);
+  static const dealIn = Duration(milliseconds: 320);
+  static const toTop = Duration(milliseconds: 300);
   static const photoExpand = Duration(milliseconds: 310);
   static const tab = Duration(milliseconds: 350);
+  // A filter filling in, the ones around it making room, and the photos after.
+  static const chip = Duration(milliseconds: 200);
+  static const reorder = Duration(milliseconds: 240);
+  static const regroup = Duration(milliseconds: 220);
   static const sheet = Duration(milliseconds: 280);
   static const undo = Duration(milliseconds: 360);
   static const progress = Duration(milliseconds: 420);
@@ -258,6 +274,11 @@ class _SlideRoute<T> extends PageRoute<T>
     );
   }
 }
+
+// Opens [page] beside this one, moving as the pages of the router do.
+Future<T?> beside<T>(BuildContext context, Widget page) => Navigator.of(
+  context,
+).push<T>(SlidePage<T>(child: page).createRoute(context));
 
 TextStyle style(double size, [double weight = 500, Color? color]) => TextStyle(
   fontFamily: 'Inter',
@@ -477,8 +498,191 @@ class _PressState extends State<Press> {
     },
     child: AnimatedScale(
       scale: down && widget.enabled && !context.still ? .97 : 1,
-      duration: context.time(Motion.press),
+      // Gives under the finger at once, and springs back when let go.
+      duration: context.time(down ? Motion.press : Motion.spring),
+      curve: down ? Curves.easeOut : Curves.easeOutBack,
       child: widget.child,
+    ),
+  );
+}
+
+// Moves to each new [target] on a quick spring, which keeps its speed when the
+// target changes on the way. With [from], it also plays when first shown.
+class Spring extends StatefulWidget {
+  const Spring(this.target, this.builder, {super.key, this.from});
+  final double target;
+  final double? from;
+  final Widget Function(BuildContext context, double value) builder;
+  @override
+  State<Spring> createState() => _SpringState();
+}
+
+class _SpringState extends State<Spring> with SingleTickerProviderStateMixin {
+  late final at = AnimationController.unbounded(
+    vsync: this,
+    value: widget.from ?? widget.target,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (at.value != widget.target && !at.isAnimating) go();
+  }
+
+  @override
+  void didUpdateWidget(Spring old) {
+    super.didUpdateWidget(old);
+    if (old.target != widget.target) go();
+  }
+
+  void go() {
+    if (context.still) {
+      at.value = widget.target;
+      return;
+    }
+    at.animateWith(
+      SpringSimulation(
+        const SpringDescription(mass: 1, stiffness: 2000, damping: 54),
+        at.value,
+        widget.target,
+        at.isAnimating ? at.velocity : 0,
+        tolerance: const Tolerance(distance: .004, velocity: .1),
+        snapToEnd: true,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    at.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: at,
+    builder: (context, _) => widget.builder(context, at.value),
+  );
+}
+
+// Brings its child in over part of a longer movement.
+class Entrance extends StatelessWidget {
+  const Entrance(
+    this.animation, {
+    super.key,
+    required this.begin,
+    this.end = 1,
+    this.dy = 10,
+    required this.child,
+  });
+  final Animation<double>? animation;
+  final double begin, end, dy;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => animation == null
+      ? child
+      : AnimatedBuilder(
+          animation: animation!,
+          child: child,
+          builder: (_, child) {
+            final t = Interval(
+              begin,
+              end,
+              curve: Curves.easeOutCubic,
+            ).transform(animation!.value.clamp(0.0, 1.0));
+            return Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(0, dy * (1 - t)),
+                child: child,
+              ),
+            );
+          },
+        );
+}
+
+// Says that photos were picked or let go, so only those need drawing again.
+class Picks extends ChangeNotifier {
+  void changed() => notifyListeners();
+}
+
+// Rebuilds one photo of many, and only when its own choice changes. [flipped]
+// tells one just chosen from one that scrolled into view already chosen.
+class Pickable extends StatefulWidget {
+  const Pickable({
+    super.key,
+    required this.picks,
+    required this.picked,
+    required this.builder,
+  });
+  final Picks picks;
+  final bool Function() picked;
+  final Widget Function(BuildContext context, bool picked, bool flipped)
+  builder;
+  @override
+  State<Pickable> createState() => _PickableState();
+}
+
+class _PickableState extends State<Pickable> {
+  late bool last = widget.picked();
+  bool flipped = false;
+
+  void check() {
+    if (widget.picked() != last) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.picks.addListener(check);
+  }
+
+  @override
+  void didUpdateWidget(Pickable old) {
+    super.didUpdateWidget(old);
+    if (old.picks == widget.picks) return;
+    old.picks.removeListener(check);
+    widget.picks.addListener(check);
+  }
+
+  @override
+  void dispose() {
+    widget.picks.removeListener(check);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = widget.picked();
+    if (now != last) flipped = true;
+    last = now;
+    return widget.builder(context, now, flipped);
+  }
+}
+
+// A thin line around a photo while it is picked.
+class PickEdge extends StatelessWidget {
+  const PickEdge(
+    this.active, {
+    super.key,
+    required this.color,
+    this.radius = 0,
+  });
+  final bool active;
+  final Color color;
+  final double radius;
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: AnimatedOpacity(
+      opacity: active ? 1 : 0,
+      duration: context.time(Motion.pick),
+      curve: Curves.easeOutCubic,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: color, width: 2),
+        ),
+      ),
     ),
   );
 }
@@ -1175,38 +1379,62 @@ class DockPill extends StatelessWidget {
   }
 }
 
-// Whether a photo is picked: a white check, or an empty ring.
+// How small a picked photo is drawn.
+const pickedScale = .965;
+
+// Whether a photo is picked: a white check that springs up, or an empty ring.
 class PickMark extends StatelessWidget {
-  const PickMark(this.active, {super.key});
+  const PickMark(this.active, {super.key, this.pop = false});
   final bool active;
+  // Plays when first shown too, because the photo was picked just now.
+  final bool pop;
   @override
   Widget build(BuildContext context) {
     final c = context.ink;
-    return AnimatedSwitcher(
-      duration: context.time(Motion.filter),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      child: Container(
-        key: ValueKey(active),
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: active ? c.pick : Colors.black.withValues(alpha: .24),
-          border: active ? null : Border.all(color: c.pick, width: 1.5),
-          boxShadow: active
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: .28),
-                    blurRadius: 6,
-                    offset: const Offset(0, 1),
-                  ),
-                ]
-              : null,
-        ),
-        child: active
-            ? Icon(LucideIcons.check, size: 16, color: c.onPick)
-            : null,
+    final check = DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: c.pick,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: .28),
+            blurRadius: 6,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Center(child: Icon(LucideIcons.check, size: 16, color: c.onPick)),
+    );
+    final ring = DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.black.withValues(alpha: .24),
+        border: Border.all(color: c.pick, width: 1.5),
+      ),
+    );
+    return SizedBox.square(
+      dimension: 24,
+      child: Spring(
+        active ? 1 : 0,
+        from: !pop
+            ? null
+            : active
+            ? 0
+            : 1,
+        (_, t) {
+          final shown = t.clamp(0.0, 1.0);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (shown < 1) Opacity(opacity: 1 - shown, child: ring),
+              if (shown > 0)
+                Opacity(
+                  opacity: shown,
+                  child: Transform.scale(scale: .55 + .45 * t, child: check),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1356,8 +1584,15 @@ class Pill extends StatelessWidget {
 
 // Collapses its child's height and opacity together.
 class Reveal extends StatelessWidget {
-  const Reveal({super.key, required this.visible, required this.child});
+  const Reveal({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.sideways = false,
+  });
   final bool visible;
+  // Collapses its width rather than its height.
+  final bool sideways;
   final Widget child;
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
@@ -1369,8 +1604,9 @@ class Reveal extends StatelessWidget {
         ? const SizedBox.shrink()
         : ClipRect(
             child: Align(
-              alignment: Alignment.topCenter,
-              heightFactor: v,
+              alignment: sideways ? Alignment.center : Alignment.topCenter,
+              heightFactor: sideways ? null : v,
+              widthFactor: sideways ? v : null,
               child: Opacity(opacity: v, child: child),
             ),
           ),

@@ -52,17 +52,18 @@ class MediaTile extends StatelessWidget {
     this.duration = true,
     this.soft = false,
   });
-  // Shows a smaller preview that is already decoded until this size is ready.
+  // Shows a preview of another size, already decoded, until this one is ready.
   final bool soft;
   final Media item;
   final int size;
   final double radius;
   final bool duration;
-  Widget? _smaller() {
-    for (final side in const [512, 320]) {
+  Widget? _other() {
+    for (final side in const [512, 640, 840, 1080, 320]) {
+      if (side == size) continue;
       final image = Thumbnail(item, side);
-      if (side < size &&
-          PaintingBinding.instance.imageCache.containsKey(image)) {
+      final held = PaintingBinding.instance.imageCache.statusForKey(image);
+      if (held.keepAlive || held.live && !held.pending) {
         return Image(
           image: image,
           fit: BoxFit.cover,
@@ -93,7 +94,7 @@ class MediaTile extends StatelessWidget {
             frameBuilder: !soft
                 ? null
                 : (_, child, frame, _) =>
-                      frame == null ? _smaller() ?? child : child,
+                      frame == null ? _other() ?? child : child,
             errorBuilder: (_, e, s) =>
                 Icon(LucideIcons.cloudOff, color: context.ink.muted),
           ),
@@ -127,27 +128,96 @@ class MediaTile extends StatelessWidget {
 // Only the item being previewed takes part in a hero flight. Other thumbnails
 // of the same item, such as one in a tab behind this page, stay where they are.
 final _previewing = ValueNotifier<String?>(null);
+// Counts previews, so that one closing late cannot end the one opened since.
+int _previews = 0;
 
-// The photo on its way from Home's hand to the top of a session's deck.
-final _dealing = ValueNotifier<String?>(null);
-void deal(Media? item) => _dealing.value = item?.key;
-bool get dealingPhoto => _dealing.value != null;
+// The photo on its way from Home's hand to the top of a session's deck, or back.
+// Only the place it was taken from joins in, since others may show it as well.
+enum Origin { home, recent }
 
-class MediaHero extends StatelessWidget {
+class Deal {
+  Deal(this.key, this.origin, {required this.flies, this.back = false});
+  final String key;
+  final Origin origin;
+  // On its way home from the start, rather than turned round part way.
+  final bool back;
+  // Whether the photo is also where it came from, for it to return to.
+  bool met = false;
+  // Whether the pages should give way to it.
+  bool flies;
+}
+
+final _dealing = ValueNotifier<Deal?>(null);
+Deal? get dealing => _dealing.value;
+Deal? deal(Media? item, {Origin from = Origin.home, bool back = false}) =>
+    _dealing.value = item == null
+    ? null
+    // One going back has yet to find out whether it has somewhere to go.
+    : Deal(item.key, from, flies: !back, back: back);
+
+// How far a dealt photo is on its way from Home, and at 0 while there is none.
+// What surrounds the photo there steps back with it.
+final dealMotion = ProxyAnimation(kAlwaysDismissedAnimation);
+
+// Follows a spring, which carries the photo a touch past its place before it
+// settles there.
+class LandingTween extends RectTween {
+  LandingTween({super.begin, super.end});
+  static const _damping = .8, _speed = 9.0;
+  static final _ring = _speed * math.sqrt(1 - _damping * _damping);
+
+  // Heroes ease on a curve of their own. This takes it off again.
+  static double _time(double t) {
+    double low = 0, high = 1;
+    for (int i = 0; i < 20; i++) {
+      final mid = (low + high) / 2;
+      Curves.fastOutSlowIn.transform(mid) < t ? low = mid : high = mid;
+    }
+    return (low + high) / 2;
+  }
+
+  @override
+  Rect? lerp(double t) {
+    if (t <= 0 || t >= 1) return super.lerp(t);
+    final time = _time(t);
+    final left =
+        math.exp(-_damping * _speed * time) *
+        (math.cos(_ring * time) +
+            _damping * _speed / _ring * math.sin(_ring * time));
+    return super.lerp(1 - left);
+  }
+}
+
+// Joins a photo to the same photo on the page being opened or closed.
+//
+// After it has flown away a Hero leaves an empty space, and only fills it again
+// on a flight home that finds it still taking part. So one that no longer does
+// must not stay a Hero: it is taken out from around the photo, which returns to
+// view at once, however the last flight ended.
+class MediaHero extends StatefulWidget {
   const MediaHero(
     this.item, {
     super.key,
     this.flying,
     this.dealt = false,
+    this.origin,
     this.viewed = true,
+    this.corner = 0,
     required this.child,
   });
   // Whether it takes part when a session opens, and when the viewer does.
   final bool dealt, viewed;
+  // Where on the way to a session it is, or null in the session itself.
+  final Origin? origin;
+  // How round the photo is where it rests.
+  final double corner;
   final Media item;
   final Widget child;
   // Shown in flight instead of [child], when that is costly to build twice.
   final Widget? flying;
+  @override
+  State<MediaHero> createState() => _MediaHeroState();
+
   // Fly the thumbnail in both directions, because it is already decoded.
   static Widget _shuttle(
     BuildContext _,
@@ -162,41 +232,102 @@ class MediaHero extends StatelessWidget {
           .child,
     ),
   );
-  static Widget _flight(Widget child) =>
-      child is _Flying ? child.flying : child;
+  static Widget _flight(Widget child) => (child as _Flying).flying;
 
-  // The front photo is already decoded on Home. Keep that exact crop in
+  // The photo is already decoded where it sets off. Keep that exact picture in
   // flight, without mounting another video player or waiting for a larger image.
+  // It carries its own edge, because the card it leaves has none meanwhile.
   static Widget _expand(
-    BuildContext _,
-    Animation<double> _,
-    HeroFlightDirection _,
+    BuildContext context,
+    Animation<double> animation,
+    HeroFlightDirection direction,
     BuildContext from,
-    BuildContext _,
-  ) => RepaintBoundary(
-    key: const ValueKey('session-photo-flight'),
-    child: _flight((from.widget as Hero).child),
-  );
+    BuildContext to,
+  ) {
+    double corner(BuildContext at) =>
+        at.findAncestorWidgetOfExactType<MediaHero>()?.corner ?? 0;
+    final (first, last) = (corner(from), corner(to));
+    final out = direction == HeroFlightDirection.push;
+    final c = from.ink;
+    return RepaintBoundary(
+      key: const ValueKey('session-photo-flight'),
+      child: AnimatedBuilder(
+        animation: animation,
+        child: RepaintBoundary(child: _flight((from.widget as Hero).child)),
+        builder: (_, photo) {
+          final t = out ? animation.value : 1 - animation.value;
+          final corners = BorderRadius.circular(first + (last - first) * t);
+          return Transform.rotate(
+            // Tips a little as it is lifted, and lands level.
+            angle: (out ? -.022 : .022) * math.sin(math.pi * t),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: corners,
+                boxShadow: c == InkSet.dark
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: c.scrim.withValues(alpha: .1),
+                          offset: Offset(0, 6 + 8 * math.sin(math.pi * t)),
+                          blurRadius: 18 + 12 * math.sin(math.pi * t),
+                        ),
+                      ],
+              ),
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  borderRadius: corners,
+                  border: c == InkSet.dark ? Border.all(color: c.line) : null,
+                ),
+                child: ClipRRect(borderRadius: corners, child: photo),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MediaHeroState extends State<MediaHero> {
+  // Moves the photo in and out of its Hero whole, with its picture or player.
+  final photo = GlobalKey();
+  static final _either = Listenable.merge([_previewing, _dealing]);
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_previewing, _dealing]),
-    child: flying == null ? child : _Flying(flying!, child),
-    builder: (_, child) {
-      final dealing = dealt && _dealing.value == item.key;
-      return HeroMode(
-        enabled: dealing || viewed && _previewing.value == item.key,
-        child: Hero(
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    return ListenableBuilder(
+      listenable: _either,
+      child: _Flying(
+        widget.flying ?? widget.child,
+        KeyedSubtree(key: photo, child: widget.child),
+      ),
+      builder: (context, child) {
+        final deal = _dealing.value;
+        // A tab out of sight may hold the photo too, but nothing lands there.
+        final dealing =
+            widget.dealt &&
+            deal?.key == item.key &&
+            (widget.origin == null ||
+                widget.origin == deal!.origin && TickerMode.of(context));
+        if (dealing && widget.origin != null) deal!.met = true;
+        if (!dealing && !(widget.viewed && _previewing.value == item.key)) {
+          return child!;
+        }
+        return Hero(
           tag: '${dealing ? "deal" : "media"}-${item.key}',
           createRectTween: dealing
-              ? (begin, end) => RectTween(begin: begin, end: end)
+              ? (begin, end) => LandingTween(begin: begin, end: end)
               : null,
-          flightShuttleBuilder: dealing ? _expand : _shuttle,
+          flightShuttleBuilder: dealing
+              ? MediaHero._expand
+              : MediaHero._shuttle,
           child: child!,
-        ),
-      );
-    },
-  );
+        );
+      },
+    );
+  }
 }
 
 class _Flying extends StatelessWidget {
@@ -227,11 +358,10 @@ void preview(
   int initialIndex = 0,
 }) {
   final still = context.still;
+  final id = ++_previews;
   // The photo that flies home is the one last looked at.
-  String? shown;
   void show(Media m) {
-    shown = m.key;
-    _previewing.value = still ? null : m.key;
+    if (id == _previews) _previewing.value = still ? null : m.key;
   }
 
   show(item);
@@ -255,7 +385,7 @@ void preview(
   );
   Navigator.of(context, rootNavigator: true).push(route);
   route.completed.then((_) {
-    if (_previewing.value == shown) _previewing.value = null;
+    if (id == _previews) _previewing.value = null;
   });
 }
 
@@ -287,10 +417,19 @@ class FavouriteButton extends ConsumerWidget {
       icon: CircleAvatar(
         radius: 17,
         backgroundColor: context.ink.scrim,
-        child: Icon(
-          active ? Icons.favorite : Icons.favorite_border,
-          size: 21,
-          color: active ? context.ink.onMedia.gold : context.ink.onMedia.text,
+        // The heart beats once as it fills.
+        child: Spring(
+          active ? 1 : 0,
+          (context, t) => Transform.scale(
+            scale: 1 + .3 * math.sin(math.pi * t.clamp(0.0, 1.0)),
+            child: Icon(
+              active ? Icons.favorite : Icons.favorite_border,
+              size: 21,
+              color: active
+                  ? context.ink.onMedia.gold
+                  : context.ink.onMedia.text,
+            ),
+          ),
         ),
       ),
       onPressed: () => ref.read(siftProvider).favourite([item], !active),
@@ -845,6 +984,8 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
   int run = 0;
   bool loading = false, failed = false, showing = false, resumed = true;
   bool covered = false, seeking = false;
+  // Where it was set off from. The thumbnail stays until it moves on from here.
+  Duration set = Duration.zero;
   late final playback = widget.playback ?? Playback();
   bool get playing => widget.active && resumed && !covered;
 
@@ -882,6 +1023,8 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
         unawaited(resume(player!));
       } else {
         player!.pause();
+        // Come back to the thumbnail rather than to a frame that may be gone.
+        showing = false;
       }
     } else if (playing && !loading && !failed) {
       start();
@@ -898,6 +1041,7 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
       if (video != player) return;
       seeking = false;
     }
+    set = at;
     if (playing) await video.play();
   }
 
@@ -936,12 +1080,13 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
         }
       }
       loading = false;
+      set = from;
       final ready = player = next;
       ready.addListener(() {
         if (id != run || seeking || !ready.value.isPlaying) return;
         final at = ready.value.position;
         playback.position = at;
-        if (!showing && at != from) setState(() => showing = true);
+        if (!showing && playing && at != set) setState(() => showing = true);
       });
       setState(() {});
       if (playing) await ready.play();

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:photo_manager/photo_manager.dart' show PermissionState;
 import 'package:sqflite/sqflite.dart';
 import 'analysis.dart';
 import 'gallery.dart';
@@ -41,30 +43,61 @@ SmartMode? modeFor(String? feed) => feed == null || feed == largeFeed
     ? SmartMode.blur
     : SmartMode.screenshots;
 
-// One work queue per catalog. A visible category takes priority over warmup,
-// which prepares every category at a gentle pace while nothing is open.
+// Every category moves ahead at once, in three lanes that share a small number
+// of places: whole files, small previews, and the text in screenshots. A
+// category that is open goes first, and nothing new starts while the screen is
+// in use.
 class Discovery extends ChangeNotifier {
   Discovery(this.s);
   final Sift s;
-  // A blur scan also stores the fingerprints used to find similar photos.
-  // Duplicates go first. Few files share a size, so they are soon settled.
-  static const _warmup = [
+  // One for each kind of analysis. A preview is analysed once, for both its
+  // sharpness and the fingerprint that finds photos like it.
+  static const _lanes = [
     SmartMode.duplicates,
     SmartMode.blur,
     SmartMode.screenshots,
   ];
+  // How many files are worked on at once in the background.
+  static final _places = Platform.numberOfProcessors >= 6 ? 3 : 2;
+  int _placed = 0;
   // A file the system never hands over must not hold up the rest.
   static const _patience = Duration(seconds: 20);
-  static const _rest = Duration(milliseconds: 32);
-  // Long enough to cover a fling or a transition after the finger lifts.
-  static const _quiet = Duration(milliseconds: 1800);
+  static const _rest = Duration(milliseconds: 24);
+  // Between other files while a category is open and has the priority.
+  static const _aside = Duration(milliseconds: 160);
+  // Long enough to cover a transition after the finger lifts. Scrolling counts
+  // as use for as long as it lasts.
+  static const _quiet = Duration(milliseconds: 1200);
   // Results are announced in batches, at most this often while a scan runs.
   static const _batch = 300;
   final _announced = Stopwatch();
   final _touched = Stopwatch();
-  void touch() => _touched
-    ..reset()
-    ..start();
+  // The screen is in use. Background work already under way is held too.
+  void touch() {
+    _touched
+      ..reset()
+      ..start();
+    if (_holding != null || _staff.isEmpty || _active.isNotEmpty) return;
+    for (final worker in _staff) {
+      worker.hold();
+    }
+    _holding = Timer(_quiet, _release);
+  }
+
+  Timer? _holding;
+  void _release() {
+    final wait = _untilQuiet;
+    if (wait > Duration.zero && _active.isEmpty) {
+      _holding = Timer(wait, _release);
+      return;
+    }
+    _holding?.cancel();
+    _holding = null;
+    for (final worker in _staff) {
+      worker.release();
+    }
+  }
+
   Duration get _untilQuiet =>
       _touched.isRunning ? _quiet - _touched.elapsed : Duration.zero;
   // Lets totals be reused until the results change.
@@ -75,20 +108,28 @@ class Discovery extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  // A second worker joins while somebody waits for the results.
-  final _workers = <Future<FeatureWorker>>[];
+  // The first takes previews and the second files, so that a long video never
+  // stands in the way. Both take previews while somebody waits for them.
+  final _workers = <int, Future<ScanWorker>>{};
+  final _staff = <ScanWorker>{};
   int _turn = 0;
-  Future<Features> _features(Uint8List data) async {
-    final wanted = _active.isEmpty ? 1 : 2;
-    if (_workers.length < wanted) _workers.add(FeatureWorker.start());
-    return (await _workers[_turn++ % _workers.length]).read(data);
-  }
+  Future<ScanWorker> _worker(int i) => _workers[i] ??= () async {
+    final worker = await ScanWorker.start();
+    _staff.add(worker);
+    if (_holding != null) worker.hold();
+    return worker;
+  }();
+  Future<Features> _features(Uint8List data) async =>
+      (await _worker(_active.isEmpty ? 0 : _turn++ % 2)).read(data);
 
   void _closeWorkers() {
-    for (final worker in _workers) {
+    _holding?.cancel();
+    _holding = null;
+    for (final worker in _workers.values) {
       worker.then((w) => w.close(), onError: (_) {});
     }
     _workers.clear();
+    _staff.clear();
     _parked.clear();
   }
 
@@ -103,7 +144,9 @@ class Discovery extends ChangeNotifier {
   final _active = <Object, SmartMode>{};
   final _dirty = <String, RowData>{};
   final _unsaved = <String>{};
+  final _saved = Stopwatch()..start();
   Future<void> _flush() async {
+    _saved.reset();
     if (_dirty.isEmpty) return;
     final pending = Map.of(_dirty);
     final batch = s.db.batch();
@@ -133,17 +176,20 @@ class Discovery extends ChangeNotifier {
   final _matched = <String>{};
   // Sizes with a full hash from before ends were compared.
   final _direct = <int>{};
-  int _photos = 0, _screens = 0;
-  // Work interrupted by an opened category, picked up again later.
+  int _photos = 0;
+  // Known by name and place alone, before any of their text has been read.
+  List<Media> screens = [];
+  // Work started early, or left when the gallery changed, to be picked up.
   final _parked = <String, Future<RowData>>{};
-  Completer<void>? _pause;
-  Timer? _resting;
+  // Lanes waiting for their next turn.
+  final _resting = <Completer<void>>{};
   List<Media>? _library;
   int _read = 0, _epoch = 0;
   // The gallery changed, and known results are being sorted again.
   bool _resorting = false;
   bool suspendWarmup = false;
   bool _running = false, _enabled = false, paused = false;
+  bool get running => _running;
   String? error;
   int failed(SmartMode m) => _errors[m] ?? 0;
   // How sharp a photo measured, higher being sharper. Null until it is scanned.
@@ -162,7 +208,7 @@ class Discovery extends ChangeNotifier {
     if (s.loading || _read < s.media.length) return null;
     final total = switch (m) {
       SmartMode.blur || SmartMode.similar => _photos,
-      SmartMode.screenshots => _screens,
+      SmartMode.screenshots => screens.length,
       SmartMode.duplicates => _todo[m]!.length,
     };
     return (done: total - _left(m), total: total);
@@ -183,6 +229,7 @@ class Discovery extends ChangeNotifier {
   void watch(Object owner, SmartMode mode) {
     _active[owner] = mode;
     error = null;
+    if (_holding != null) _release();
     _interrupt();
     wake();
   }
@@ -192,19 +239,21 @@ class Discovery extends ChangeNotifier {
   }
 
   void _interrupt() {
-    _resting?.cancel();
-    _resting = null;
-    final pause = _pause;
-    _pause = null;
-    if (pause != null && !pause.isCompleted) pause.complete();
+    for (final rest in _resting.toList()) {
+      if (!rest.isCompleted) rest.complete();
+    }
   }
 
-  // Rests between background items, ending early if a category is opened.
-  Future<void> _breathe() {
-    final pause = _pause = Completer<void>();
-    final wait = _untilQuiet;
-    _resting = Timer(wait > _rest ? wait : _rest, _interrupt);
-    return pause.future;
+  // Rests between background files, ending early if a category is opened.
+  Future<void> _breathe(Duration time) async {
+    final rest = Completer<void>();
+    final timer = Timer(time, () {
+      if (!rest.isCompleted) rest.complete();
+    });
+    _resting.add(rest);
+    await rest.future;
+    timer.cancel();
+    _resting.remove(rest);
   }
 
   void clear() {
@@ -221,7 +270,8 @@ class Discovery extends ChangeNotifier {
   // Sorts a changed gallery again. What was learnt about each file is kept.
   void _reset() {
     _epoch++;
-    _read = _photos = _screens = 0;
+    _read = _photos = 0;
+    screens = [];
     _library = null;
     _unreadable.clear();
     _edges.clear();
@@ -262,9 +312,8 @@ class Discovery extends ChangeNotifier {
     }
     _library = s.media;
     if (_running) return;
-    final m = _next();
-    if (_read >= s.media.length && m == null && _dirty.isEmpty) return;
-    if (_active.isEmpty && suspendWarmup) return;
+    if (!_going) return;
+    if (_read >= s.media.length && !_lanes.any(_due) && _dirty.isEmpty) return;
     _running = true;
     scheduleMicrotask(_pump);
   }
@@ -273,13 +322,21 @@ class Discovery extends ChangeNotifier {
     if (identical(_library, prior)) _library = next;
   }
 
-  SmartMode? _next() {
-    final mode = _active.values.lastOrNull;
-    if (mode == null) {
-      return suspendWarmup ? null : _warmup.where(_waiting).firstOrNull;
-    }
-    return _waiting(mode) ? mode : null;
+  // Whether the category being looked at gets its results from this lane.
+  bool _wanted(SmartMode lane) {
+    final open = _active.values.lastOrNull;
+    return open != null && _column(open) == _column(lane);
   }
+
+  bool _due(SmartMode lane) =>
+      _waiting(lane) && (_wanted(lane) || !suspendWarmup);
+  bool get _going =>
+      _enabled &&
+      !paused &&
+      !s.deleting &&
+      s.access &&
+      error == null &&
+      (_active.isNotEmpty || !suspendWarmup);
 
   // Blurry and Similar share one analysis, so finishing it advances both.
   void _advance(SmartMode mode) {
@@ -307,10 +364,6 @@ class Discovery extends ChangeNotifier {
       if (anchor != null) {
         (groups[SmartMode.similar]![anchor] ??= [s.byKey[anchor]!]).add(m);
       }
-    }
-    if (row['bytes'] case final int size) {
-      _measured[m.key] = size;
-      if (size > 0) _peer(m, size);
     }
     if (row['edge'] != null && _seen.contains(m.key)) {
       _meet(m, row['edge'] as String);
@@ -368,6 +421,7 @@ class Discovery extends ChangeNotifier {
 
   void _enqueue(Media m) {
     final row = _cache[m.scanKey] ?? {};
+    if (row['bytes'] case final int size) _measured[m.key] = size;
     _accept(m, row);
     if (!m.video) {
       _photos++;
@@ -377,7 +431,7 @@ class Discovery extends ChangeNotifier {
       }
     }
     if (m.screenshot) {
-      _screens++;
+      screens.add(m);
       if (row['category'] == null) _todo[SmartMode.screenshots]!.add(m);
     }
     final known = _measured[m.key];
@@ -413,8 +467,8 @@ class Discovery extends ChangeNotifier {
       return {
         stage: switch (stage) {
           'bytes' => await f.length(),
-          'edge' => await compute(fileEdges, f.path),
-          _ => await compute(fileDigest, f.path),
+          'edge' => await (await _worker(1)).edges(f.path),
+          _ => await (await _worker(1)).digest(f.path),
         },
       };
     }
@@ -433,8 +487,6 @@ class Discovery extends ChangeNotifier {
     return {'visual': info.hash, 'focus': info.focus};
   }
 
-  String _id(Media m, SmartMode mode) => '${_stage(m, mode)}/${m.scanKey}';
-
   // Starts on the files after the current one, while it is being read.
   void _ahead(SmartMode mode, int count) {
     final queue = _todo[mode]!;
@@ -449,152 +501,179 @@ class Discovery extends ChangeNotifier {
     }
   }
 
-  // Whether the next file was started together with the one just finished.
-  bool _underway(SmartMode mode) {
-    final m = _todo[mode]!.elementAtOrNull(_position[mode] ?? 0);
-    return m != null && _parked.containsKey(_id(m, mode));
-  }
-
-  // Returns null when an opened category should run before this item.
-  Future<RowData?> _work(Media m, SmartMode mode, bool warming) async {
-    final stage = _stage(m, mode), id = _id(m, mode);
-    final work = _parked.remove(id) ?? _analyze(m, stage);
-    // Photos wait mostly on the system, and long files on the disk.
-    if (!warming) {
-      _ahead(mode, _column(mode) == 'visual' ? 5 : 1);
-    } else if (_untilQuiet <= Duration.zero && !_paired) {
-      _ahead(mode, 1);
+  // Sorts the next page of the gallery by what is already known about it.
+  Future<void> _sort(int epoch) async {
+    final page = s.media.skip(_read).take(_read == 0 ? 40 : 600).toList();
+    final keys = [
+      for (final m in page)
+        if (!_looked.contains(m.scanKey)) m.scanKey,
+    ];
+    if (keys.isNotEmpty) {
+      final rows = await s.db.query(
+        'scans',
+        where: 'media IN (${List.filled(keys.length, "?").join(",")})',
+        whereArgs: keys,
+      );
+      if (epoch != _epoch) return;
+      for (final row in rows) {
+        _cache.putIfAbsent(row['media'] as String, () => row);
+      }
+      _looked.addAll(keys);
     }
-    _paired = warming && !_paired;
-    if (!warming) return work;
-    final pause = _pause = Completer<void>();
-    final epoch = _epoch;
-    final part = await Future.any<RowData?>([
-      work,
-      pause.future.then((_) => null),
-    ]);
-    if (part != null || epoch != _epoch) return part;
-    final urgent = _active.values.lastOrNull;
-    if (urgent != null && _column(urgent) == _column(mode)) return work;
-    _parked[id] = work..ignore();
-    return null;
+    for (final item in page) {
+      _enqueue(item);
+    }
+    _read += page.length;
   }
 
-  // Warmup takes files two at a time, then rests.
-  bool _paired = false;
+  // Whether a lane may start another file now.
+  bool _free(SmartMode lane) =>
+      _wanted(lane) ||
+      !s.loading &&
+          _untilQuiet <= Duration.zero &&
+          _placed < (_active.isEmpty ? _places : 1);
+
+  Future<void> _run(SmartMode lane, int epoch) async {
+    final column = _column(lane);
+    while (epoch == _epoch && _going && _due(lane) && _read >= s.media.length) {
+      final item = _todo[lane]![_position[lane] ?? 0];
+      final stage = _stage(item, lane);
+      if (_settled(item, stage)) {
+        _advance(lane);
+        continue;
+      }
+      if (!_free(lane)) {
+        final wait = _untilQuiet;
+        await _breathe(wait > _rest * 2 ? wait : _rest * 2);
+        continue;
+      }
+      final wanted = _wanted(lane), key = item.scanKey;
+      if (!wanted) _placed++;
+      try {
+        final work = _parked.remove('$stage/$key') ?? (_analyze(item, stage));
+        // Photos wait mostly on the system, and long files on the disk.
+        if (wanted) {
+          _ahead(
+            lane,
+            column != 'visual' || _untilQuiet > Duration.zero ? 1 : 5,
+          );
+        }
+        final part = await work;
+        if (epoch != _epoch) {
+          // Kept for when the changed gallery comes to this file.
+          _parked.putIfAbsent('$stage/$key', () => Future.value(part));
+          return;
+        }
+        final row = {'media': key, ...?_cache[key], ...part};
+        _dirty[key] = row;
+        _unsaved.add(column);
+        _cache[key] = row;
+        if (part['bytes'] case final int size) {
+          _measured[item.key] = size;
+          if (size > 0) _peer(item, size);
+        }
+        _accept(item, part);
+      } catch (_) {
+        if (epoch != _epoch) return;
+        _errors[lane] = failed(lane) + 1;
+        if (column == 'visual') {
+          _unreadable.add(key);
+          _errors[SmartMode.similar] = failed(SmartMode.similar) + 1;
+        }
+      } finally {
+        if (!wanted) _placed--;
+      }
+      _advance(lane);
+      // Often enough that little is lost if the app is closed.
+      if (_dirty.length >= 24 || _saved.elapsedMilliseconds > 1500) {
+        await _flush();
+      }
+      _announce();
+      await _breathe(
+        _wanted(lane)
+            ? Duration.zero
+            : _active.isEmpty
+            ? _rest
+            : _aside,
+      );
+    }
+    // Finished, even if another lane has a long way to go.
+    if (epoch == _epoch && !_waiting(lane)) {
+      await _flush();
+      _announce(now: true);
+    }
+  }
+
+  // Tells the screen, less often when nobody is waiting for the results.
+  void _announce({bool now = false}) {
+    // Half-sorted results would make a full page shrink and refill.
+    if (_resorting && _read < s.media.length) return;
+    final gap = _active.isEmpty ? 800 : _batch;
+    if (!now &&
+        !_resorting &&
+        _announced.isRunning &&
+        _announced.elapsedMilliseconds < gap) {
+      return;
+    }
+    _resorting = false;
+    _announced
+      ..reset()
+      ..start();
+    notifyListeners();
+  }
+
+  // Forgets files that have left the device. A limited selection says nothing
+  // about the rest, so their results wait for access to return.
+  List<Media>? _pruned;
+  Future<void> _prune(int epoch) async {
+    if (identical(_pruned, s.media) ||
+        s.loading ||
+        s.permission != PermissionState.authorized) {
+      return;
+    }
+    _pruned = s.media;
+    final here = {for (final m in s.media) m.scanKey};
+    final gone = [
+      for (final row in await s.db.query('scans', columns: ['media']))
+        if (!here.contains(row['media'])) row['media'],
+    ];
+    if (gone.isEmpty || epoch != _epoch) return;
+    final batch = s.db.batch();
+    for (final key in gone) {
+      batch.delete('scans', where: 'media=?', whereArgs: [key]);
+      _cache.remove(key);
+      _looked.remove(key);
+    }
+    await batch.commit(noResult: true);
+  }
 
   Future<void> _pump() async {
     final epoch = _epoch;
-    final timer = Stopwatch()..start();
-    bool first = true;
     try {
       while (epoch == _epoch &&
-          _enabled &&
-          !paused &&
-          !s.deleting &&
-          s.access &&
-          (_active.isNotEmpty || !suspendWarmup)) {
-        final warming = _active.isEmpty;
-        bool analyzed = false;
+          _going &&
+          (_read < s.media.length || _lanes.any(_due))) {
         if (_read < s.media.length) {
-          final page = s.media.skip(_read).take(_read == 0 ? 40 : 240).toList();
-          final keys = [
-            for (final m in page)
-              if (!_looked.contains(m.scanKey)) m.scanKey,
-          ];
-          if (keys.isNotEmpty) {
-            final rows = await s.db.query(
-              'scans',
-              where: 'media IN (${List.filled(keys.length, "?").join(",")})',
-              whereArgs: keys,
-            );
-            if (epoch != _epoch) break;
-            for (final row in rows) {
-              _cache.putIfAbsent(row['media'] as String, () => row);
-            }
-            _looked.addAll(keys);
-          }
-          for (final item in page) {
-            _enqueue(item);
-          }
-          _read += page.length;
-        } else {
-          final mode = _next();
-          if (mode == null) break;
-          final item = _todo[mode]![_position[mode] ?? 0];
-          final key = item.scanKey;
-          final column = _column(mode), stage = _stage(item, mode);
-          if (!_settled(item, stage)) {
-            analyzed = true;
-            try {
-              final part = await _work(item, mode, warming);
-              if (epoch != _epoch) break;
-              if (part == null) continue;
-              // A measured size belongs to the gallery, not to the results.
-              if (stage != 'bytes') {
-                final row = {'media': key, ...?_cache[key], ...part};
-                _dirty[key] = row;
-                _unsaved.add(column);
-                _cache[key] = row;
-              }
-              _accept(item, part);
-            } catch (_) {
-              if (epoch != _epoch) break;
-              _errors[mode] = failed(mode) + 1;
-              if (column == 'visual') {
-                _unreadable.add(key);
-                final twin = mode == SmartMode.blur
-                    ? SmartMode.similar
-                    : SmartMode.blur;
-                _errors[twin] = failed(twin) + 1;
-              }
-            }
-          }
-          _advance(mode);
-        }
-        // Repaint less often when nobody is waiting for the results.
-        final due = timer.elapsedMilliseconds >= (warming ? 1000 : _batch);
-        if (_dirty.length >= 12 || due) await _flush();
-        // A scan can stop and start many times a second, so the first result
-        // of a run also waits its turn.
-        final early =
-            _announced.isRunning && _announced.elapsedMilliseconds < _batch;
-        // Half-sorted results would make a full page shrink and refill.
-        final sorted = _read >= s.media.length;
-        final again = _resorting;
-        if (sorted) _resorting = false;
-        if (again ? sorted : due || first && !early) {
-          first = false;
-          timer.reset();
-          _announced
-            ..reset()
-            ..start();
-          notifyListeners();
-        }
-        if (epoch != _epoch) break;
-        if (analyzed &&
-            warming &&
-            _active.isEmpty &&
-            !_warmup.any((m) => _waiting(m) && _underway(m))) {
-          do {
-            await _breathe();
-          } while (epoch == _epoch &&
-              _active.isEmpty &&
-              !paused &&
-              _untilQuiet > Duration.zero);
-        } else {
+          await _sort(epoch);
+          _announce();
           await Future<void>.delayed(Duration.zero);
+        } else {
+          await Future.wait([for (final lane in _lanes) _run(lane, epoch)]);
         }
       }
-      if (epoch == _epoch) await _flush();
+      if (epoch == _epoch) {
+        await _flush();
+        if (_read >= s.media.length && !_lanes.any(_waiting)) {
+          await _prune(epoch);
+        }
+      }
     } catch (_) {
       error = 'The scan was interrupted.';
     } finally {
       _running = false;
-      if (!_enabled || paused || !SmartMode.values.any(_waiting)) {
-        _closeWorkers();
-      }
+      if (!_enabled || paused || !_lanes.any(_waiting)) _closeWorkers();
       if (_enabled) {
+        _resorting = _resorting && _read < s.media.length;
         notifyListeners();
         if (error == null) wake();
       }

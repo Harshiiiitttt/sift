@@ -1,28 +1,51 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as image;
 
-// Read the original as a stream, even for very large images.
-Future<String> fileDigest(String path) async =>
-    (await sha256.bind(File(path).openRead()).first).toString();
+// Reads the original a piece at a time, even for very large files. The file is
+// closed again after each piece: a scan can be held between two of them, and an
+// app with a file open is closed by the system when its storage is unmounted.
+const _piece = 1 << 21;
+Future<String> fileDigest(String path) async {
+  Digest? digest;
+  final sum = sha256.startChunkedConversion(
+    ChunkedConversionSink.withCallback((found) => digest = found.single),
+  );
+  for (int at = 0; ; at += _piece) {
+    final file = File(path).openSync();
+    final Uint8List piece;
+    try {
+      file.setPositionSync(at);
+      piece = file.readSync(_piece);
+    } finally {
+      file.closeSync();
+    }
+    sum.add(piece);
+    if (piece.length < _piece) break;
+    await Future<void>.delayed(Duration.zero);
+  }
+  sum.close();
+  return digest!.toString();
+}
 
 // Files up to this size are read whole. Larger ones are told apart by their ends
 // first, which rules out nearly every video of equal length without reading it.
 const wholeFile = 1 << 20;
 const _end = 1 << 16;
 Future<String> fileEdges(String path) async {
-  final file = await File(path).open();
+  final file = File(path).openSync();
   try {
-    final length = await file.length();
-    final head = await file.read(_end);
-    await file.setPosition(length > _end ? length - _end : 0);
-    final tail = await file.read(_end);
+    final length = file.lengthSync();
+    final head = file.readSync(_end);
+    file.setPositionSync(length > _end ? length - _end : 0);
+    final tail = file.readSync(_end);
     return sha256.convert([...head, ...tail]).toString();
   } finally {
-    await file.close();
+    file.closeSync();
   }
 }
 
@@ -79,19 +102,22 @@ Features features(Uint8List bytes) {
   );
 }
 
-// One isolate for a whole scan. Starting a new one for each photo cost more
+enum Job { features, digest, edges }
+
+// One isolate for a whole scan. Starting a new one for each file cost more
 // main-thread time than sending it the work.
-class FeatureWorker {
-  FeatureWorker._(this._isolate, this._send, this._replies);
+class ScanWorker {
+  ScanWorker._(this._isolate, this._send, this._replies);
   final Isolate _isolate;
   final SendPort _send;
   final ReceivePort _replies;
-  final _waiting = <int, Completer<Features>>{};
+  final _waiting = <int, Completer<Object>>{};
   int _id = 0;
+  Capability? _held;
 
-  static Future<FeatureWorker> start() async {
+  static Future<ScanWorker> start() async {
     final replies = ReceivePort();
-    final ready = Completer<FeatureWorker>();
+    final ready = Completer<ScanWorker>();
     final Isolate isolate;
     try {
       isolate = await Isolate.spawn(_serve, replies.sendPort);
@@ -99,17 +125,17 @@ class FeatureWorker {
       replies.close();
       rethrow;
     }
-    late final FeatureWorker worker;
+    late final ScanWorker worker;
     replies.listen((message) {
       if (message is SendPort) {
-        worker = FeatureWorker._(isolate, message, replies);
+        worker = ScanWorker._(isolate, message, replies);
         ready.complete(worker);
         return;
       }
-      final (id, result) = message as (int, Features?);
+      final (id, result) = message as (int, Object?);
       final waiting = worker._waiting.remove(id);
       if (result == null) {
-        waiting?.completeError(const FormatException('Image unavailable'));
+        waiting?.completeError(const FormatException('File unavailable'));
       } else {
         waiting?.complete(result);
       }
@@ -120,11 +146,17 @@ class FeatureWorker {
   static void _serve(SendPort replies) {
     final jobs = ReceivePort();
     replies.send(jobs.sendPort);
-    jobs.listen((message) {
-      final (id, data) = message as (int, TransferableTypedData);
-      Features? result;
+    jobs.listen((message) async {
+      final (id, job, input) = message as (int, Job, Object);
+      Object? result;
       try {
-        result = features(data.materialize().asUint8List());
+        result = switch (job) {
+          Job.features => features(
+            (input as TransferableTypedData).materialize().asUint8List(),
+          ),
+          Job.digest => await fileDigest(input as String),
+          Job.edges => await fileEdges(input as String),
+        };
       } catch (_) {
         // Reported as unreadable.
       }
@@ -132,10 +164,23 @@ class FeatureWorker {
     });
   }
 
-  Future<Features> read(Uint8List bytes) {
-    final done = _waiting[++_id] = Completer<Features>();
-    _send.send((_id, TransferableTypedData.fromList([bytes])));
-    return done.future;
+  Future<T> _ask<T extends Object>(Job job, Object input) {
+    final done = _waiting[++_id] = Completer<Object>();
+    _send.send((_id, job, input));
+    return done.future.then((value) => value as T);
+  }
+
+  Future<Features> read(Uint8List bytes) =>
+      _ask(Job.features, TransferableTypedData.fromList([bytes]));
+  Future<String> digest(String path) => _ask(Job.digest, path);
+  Future<String> edges(String path) => _ask(Job.edges, path);
+
+  // Stops between two pieces of work, so even a long video is left within one
+  // chunk. Isolates share a heap, and a busy one can hold up the screen.
+  void hold() => _held ??= _isolate.pause(_isolate.pauseCapability);
+  void release() {
+    if (_held case final held?) _isolate.resume(held);
+    _held = null;
   }
 
   void close() {

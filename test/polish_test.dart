@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:sift/badges.dart';
+import 'package:sift/achievements.dart';
 import 'package:sift/browse.dart';
 import 'package:sift/deck.dart';
 import 'package:sift/discovery.dart';
@@ -607,7 +607,7 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('a new badge is celebrated once (still: $still)', (
+    testWidgets('achievements earned unseen are shown once (still: $still)', (
       tester,
     ) async {
       final s = await launch(
@@ -626,32 +626,27 @@ void main() {
       );
       expect(s.newBadges, [100000000, 500000000]);
       await tester.tap(find.byTooltip('Statistics'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.ensureVisible(find.byType(BadgeShelf));
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pump(const Duration(milliseconds: 350));
-      Finder party() => find.byWidgetPredicate(
-        (w) =>
-            w is CustomPaint &&
-            '${w.foregroundPainter.runtimeType}' == '_Confetti',
-      );
-      expect(party(), still ? findsNothing : findsWidgets);
-      if (!still) await capture(tester, 'badges-new');
       await work(tester);
-      expect(party(), findsNothing);
+      // Statistics only points to them.
+      expect(find.byType(UnlockPage), findsNothing);
+      await tester.tap(find.byTooltip('Achievements'));
+      await work(tester);
+      expect(find.byType(UnlockPage), findsOneWidget);
+      expect(find.text('Space Maker'), findsWidgets);
+      // Saved outside the test's clock.
+      await work(tester);
       expect(s.newBadges, isEmpty);
       expect(s.prefs['badges'], [100000000, 500000000]);
+      await tester.tap(find.text('Continue'));
+      await work(tester);
+      expect(find.text('2 / 6'), findsOneWidget);
       expect(find.text('Earned'), findsNWidgets(2));
-      if (!still) await capture(tester, 'badges');
-      expect(find.text('480 MB to go'), findsOneWidget);
+      expect(find.text('480 MB to go'), findsWidgets);
       await tester.pageBack();
       await work(tester);
-      await tester.tap(find.byTooltip('Statistics'));
-      for (int i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(party(), findsNothing);
-      }
+      await tester.tap(find.byTooltip('Achievements'));
+      await work(tester);
+      expect(find.byType(UnlockPage), findsNothing);
       await close(tester);
     });
   }
@@ -668,7 +663,7 @@ void main() {
     await work(tester);
     // Last opened, so it leads.
     expect(find.text('Resume session'), findsOneWidget);
-    expect(find.textContaining('1 of 20 reviewed'), findsOneWidget);
+    expect(find.textContaining('1 of 25 reviewed'), findsOneWidget);
     expect(find.text('Resume Random'), findsNothing);
 
     await tester.runAsync(() async {
@@ -677,7 +672,7 @@ void main() {
     });
     await work(tester);
     expect(find.text('Resume Random'), findsOneWidget);
-    expect(find.text('1 of 20'), findsOneWidget);
+    expect(find.text('1 of 25'), findsOneWidget);
     await capture(tester, 'random');
     await tester.tap(find.text('Resume Random'));
     await work(tester);

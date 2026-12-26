@@ -45,6 +45,8 @@ class Deck extends StatefulWidget {
     this.progress,
     this.spread = 0,
     this.suggested,
+    this.arrival,
+    this.lifted = false,
   });
   final List<Widget> cards;
   final Future<void> Function(Decision decision) commit;
@@ -70,6 +72,11 @@ class Deck extends StatefulWidget {
   final double spread;
   // Rings the button that does the same as the swipe being taught.
   final Decision? suggested;
+  // Runs to 1 as the front photo flies in. The cards behind close up under it,
+  // and the controls follow.
+  final Animation<double>? arrival;
+  // The front photo is in the air and carries its own edge.
+  final bool lifted;
   @override
   State<Deck> createState() => _DeckState();
 }
@@ -108,6 +115,10 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(Deck oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.arrival != widget.arrival) {
+      oldWidget.arrival?.removeListener(arriving);
+      widget.arrival?.addListener(arriving);
+    }
     controls = _controls();
   }
 
@@ -117,7 +128,18 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
     motion = AnimationController.unbounded(vsync: this);
     lag = AnimationController.unbounded(vsync: this, value: 0)
       ..addListener(() => setState(() {}));
+    widget.arrival?.addListener(arriving);
   }
+
+  void arriving() => setState(() {});
+  double get spread =>
+      widget.spread +
+      1 -
+      const Interval(
+        .3,
+        1,
+        curve: Curves.easeOutCubic,
+      ).transform((widget.arrival?.value ?? 1).clamp(0.0, 1.0));
 
   Offset _offset = Offset.zero;
   Offset get offset => _offset;
@@ -170,6 +192,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
   };
   @override
   void dispose() {
+    widget.arrival?.removeListener(arriving);
     lag.dispose();
     dim.dispose();
     favouritePull.dispose();
@@ -690,7 +713,12 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
                               opacity: 1 - zoom,
                               child: Padding(
                                 padding: const EdgeInsets.only(top: 8),
-                                child: details,
+                                child: Entrance(
+                                  widget.arrival,
+                                  begin: .5,
+                                  end: .95,
+                                  child: details,
+                                ),
                               ),
                             ),
                           ),
@@ -705,7 +733,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         SizedBox(height: below ? 8 : 12),
         ValueListenableBuilder<double>(
           valueListenable: dim,
-          child: controls,
+          child: Entrance(widget.arrival, begin: .58, dy: 18, child: controls),
           builder: (context, value, child) => AnimatedOpacity(
             opacity: 1 - .65 * value,
             duration: context.time(Motion.press),
@@ -806,6 +834,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
     final ratio = (drag.dx / width).clamp(-1.0, 1.0);
     final lift = (drag.distance / width * 3).clamp(0.0, 1.0);
     final motionScale = context.still ? 0.0 : 1.0;
+    final bare = i == 0 && widget.lifted;
     final saving = i == 0 && fill > 0;
     // From 1 above the deck to 0 in place, while a favourite is undone.
     final dropping = i == 0 && dropStart != null
@@ -817,7 +846,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         ? 1 - .12 * dropping
         : 1 -
               depth * .017 -
-              depth.clamp(0.0, 1.0) * .05 * widget.spread +
+              depth.clamp(0.0, 1.0) * .05 * spread +
               spring * .16 +
               lift * .045 * motionScale;
     final axis = rebounding ? reboundStart : drag;
@@ -834,7 +863,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
         : hint == Decision.star || rebounding
         ? anticipation
         : lift;
-    final tilt = 3.2 + 1.8 * widget.spread;
+    final tilt = 3.2 + 1.8 * spread;
     final matrix = Matrix4.identity()
       ..setEntry(3, 2, .00135 * motionScale)
       ..rotateZ(_fan(depth) * tilt * math.pi / 180 + ratio * .14 * motionScale)
@@ -847,10 +876,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
       );
     return Transform.translate(
       key: ValueKey(widget.cards[i].key ?? i),
-      offset: drag.translate(
-        _fan(depth) * (10 + 12 * widget.spread),
-        -60 * spring,
-      ),
+      offset: drag.translate(_fan(depth) * (10 + 12 * spread), -60 * spring),
       child: Opacity(
         opacity: saving ? 1 - flight : 1 - dropping,
         child: Transform(
@@ -860,7 +886,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
             decoration: BoxDecoration(
               borderRadius: const BorderRadius.all(_corner),
               // Dark surfaces are separated by the hairline below instead.
-              boxShadow: context.ink == InkSet.dark
+              boxShadow: context.ink == InkSet.dark || bare
                   ? null
                   : [
                       BoxShadow(
@@ -876,7 +902,7 @@ class _DeckState extends State<Deck> with TickerProviderStateMixin {
                 fit: StackFit.expand,
                 children: [
                   RepaintBoundary(child: widget.cards[i]),
-                  if (context.ink == InkSet.dark)
+                  if (context.ink == InkSet.dark && !bare)
                     IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(

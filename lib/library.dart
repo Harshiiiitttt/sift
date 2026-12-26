@@ -8,9 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'design.dart';
+import 'filters.dart';
 import 'gallery.dart';
 import 'icons.dart';
 import 'media.dart';
@@ -23,22 +23,6 @@ class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({super.key});
   @override
   ConsumerState<LibraryPage> createState() => _LibraryPageState();
-}
-
-enum Collection {
-  all('All'),
-  photos('Photos'),
-  videos('Videos'),
-  screenshots('Screenshots'),
-  albums('Albums'),
-  stars('Favourites'),
-  reviewed('Reviewed'),
-  pending('Pending');
-
-  const Collection(this.label);
-  final String label;
-  // Shows one kind of media from the whole gallery.
-  bool get kind => this == photos || this == videos || this == screenshots;
 }
 
 // One way to arrange the library: true proportions, or even cells.
@@ -193,9 +177,11 @@ class _LayoutDelegate extends SliverGridDelegate {
 
 class _LibraryPageState extends ConsumerState<LibraryPage>
     with TickerProviderStateMixin {
-  Collection tab = Collection.all;
+  // Showing the albums, or what is inside one of them.
+  bool shelves = false;
+  final filters = LibraryFilters();
   Set<String>? album;
-  String title = '', search = '', filter = 'All media', order = 'Newest';
+  String title = '', search = '', order = 'Newest';
   final grid = GlobalKey();
   late final Ticker edge;
   @override
@@ -203,7 +189,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     super.initState();
     edge = createTicker(autoScroll);
     backSteps[2] = back;
+    (tabTops[2] ??= {}).add(scroll);
     settling = AnimationController(vsync: this)..addListener(resettle);
+    regroup = AnimationController(vsync: this, value: 1);
   }
 
   // The arrangement at rest, and the one on the way to another, if any.
@@ -211,6 +199,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   _Blend? moving;
   _Blend get blend => moving ?? (from: plan, to: plan, t: 0);
   late final AnimationController settling;
+  // The photos coming back into view after the filters change.
+  late final AnimationController regroup;
   _Blend Function(double t) path = (_) => throw StateError('Not moving');
   final touches = <int, Offset>{};
   bool pinching = false;
@@ -222,6 +212,17 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   // Placing thousands of photos is quick but not free, so keep the results
   // until the photos or the width change.
   Object source = const ();
+  // Where each photo is in the list, worked out when the list has changed.
+  Object? indexed;
+  Map<String, int> _indexes = const {};
+  Map<String, int> get indexes {
+    if (indexed != source) {
+      indexed = source;
+      _indexes = {for (final (i, m) in visible.indexed) m.key: i};
+    }
+    return _indexes;
+  }
+
   double placedWidth = 0;
   Object? placedFrom;
   final placed = <_Plan, _Places>{};
@@ -377,6 +378,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     if (touches.isEmpty) scheduleMicrotask(() => pinching = false);
   }
 
+  // Tells the photos on screen, the bar above and the actions below apart from
+  // the page, which does not change with each photo picked.
+  final picks = Picks();
+  void buzz() {
+    if (ref.read(siftProvider).flag('haptic', true)) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
   Offset? finger;
   int? anchor, last;
   bool adding = true;
@@ -384,7 +394,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   final original = <String>{};
   MediaTotals totals = MediaTotals();
   Duration? tick;
+  // A long press is under way. Every tap ends one that never began.
+  bool pressing = false;
   void stop() {
+    if (!pressing) return;
+    pressing = false;
     finger = null;
     anchor = last = null;
     original.clear();
@@ -445,24 +459,25 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       b.size.width,
     ).at(Offset(p.dx, scroll.offset + p.dy.clamp(0.0, b.size.height - 1)));
     if (start) {
+      pressing = true;
       anchor = i;
       last = null;
       original
         ..clear()
         ..addAll(selected);
       adding = !selected.contains(visible[i].key);
+      // The only one of the whole gesture, however far the finger goes.
+      buzz();
     }
     if (anchor == null) return;
     if (last != i) {
       final a = anchor!, old = last ?? a;
-      setState(() {
-        picking = true;
-        for (int k = old < i ? old : i; k <= (old > i ? old : i); k++) {
-          final m = visible[k];
-          select(m, (k - a) * (k - i) <= 0 ? adding : original.contains(m.key));
-        }
-        last = i;
-      });
+      for (int k = old < i ? old : i; k <= (old > i ? old : i); k++) {
+        final m = visible[k];
+        select(m, (k - a) * (k - i) <= 0 ? adding : original.contains(m.key));
+      }
+      last = i;
+      start || !picking ? setState(() => picking = true) : picks.changed();
     }
     if (!edge.isActive &&
         (p.dy < 60 || p.dy > b.size.height - context.navClearance)) {
@@ -494,13 +509,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     if (picking) {
       clear();
     } else if (album != null) {
-      switchTab(Collection.albums);
+      openShelves();
     } else if (searching) {
       closeSearch();
-    } else if (filter != 'All media') {
-      show('All media');
-    } else if (tab != Collection.all) {
-      switchTab(Collection.all);
+    } else if (!filters.isEmpty) {
+      toggleFilter(filters.on.last);
+    } else if (shelves) {
+      showAll();
     } else {
       return false;
     }
@@ -529,6 +544,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   @override
   void dispose() {
     backSteps.remove(2);
+    tabTops[2]?.remove(scroll);
     typing.dispose();
     if (picking) {
       // The tab bar cannot rebuild while this page is being removed.
@@ -537,6 +553,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
       );
     }
     settling.dispose();
+    regroup.dispose();
+    picks.dispose();
     edge.dispose();
     input.dispose();
     strip.dispose();
@@ -551,14 +569,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     if (scroll.hasClients) scroll.jumpTo(0);
   }
 
-  // The chosen pill comes straight after All, where it can always be seen.
   final strip = ScrollController();
-  List<Collection> get pills => [
-    Collection.all,
-    if (tab != Collection.all) tab,
-    for (final c in Collection.values)
-      if (c != Collection.all && c != tab) c,
-  ];
   void rewind() {
     if (!strip.hasClients || strip.offset == 0) return;
     if (context.still) {
@@ -568,22 +579,75 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     }
   }
 
-  void switchTab(Collection c) {
-    if (c == Collection.pending) {
-      context.push('/pending');
-      return;
-    }
+  void leave(bool toShelves) {
     setState(() {
       reset();
-      tab = c;
-      if (c == Collection.all || c.kind) filter = 'All media';
+      shelves = toShelves;
+      filters.clear();
       album = null;
       searching = false;
       search = '';
       input.clear();
     });
     rewind();
-    if (c == Collection.albums) openAlbums();
+  }
+
+  void showAll() => leave(false);
+  void openShelves() {
+    leave(true);
+    openAlbums();
+  }
+
+  void toggleFilter(LibraryFilter f) => refilter(() {
+    // The covers have nothing to filter, so look through the photos instead.
+    if (shelves && album == null) shelves = false;
+    filters.toggle(f);
+  });
+
+  // Changes what is shown, and stays with the photo at the top when it is still
+  // there, or with the next one that is.
+  void refilter(VoidCallback change) {
+    final s = ref.read(siftProvider);
+    final b = box;
+    final old = visible;
+    final away = scroll.hasClients && old.isNotEmpty && b != null
+        ? scroll.offset
+        : 0.0;
+    int top = 0;
+    double into = 0;
+    if (away > 0) {
+      final cells = layout(b!.size.width);
+      top = cells.at(Offset(1, away));
+      into = away - cells.rect(top).top;
+    }
+    setState(change);
+    rewind();
+    if (!context.still) {
+      regroup
+        ..duration = Motion.regroup
+        ..forward(from: 0);
+    }
+    if (away <= 0) return;
+    final next = current(s);
+    if (next.isEmpty) return;
+    final places = {for (final (i, m) in next.indexed) m.key: i};
+    int? at;
+    for (int i = top; i < old.length && at == null; i++) {
+      at = places[old[i].key];
+    }
+    visible = next;
+    source = (next, next.length, s.revision);
+    final cells = layout(b!.size.width);
+    final end =
+        cells.computeMaxScrollOffset(next.length) +
+        context.navClearance -
+        b.size.height;
+    // Applied by the layout this rebuild causes, in the same frame.
+    scroll.position.correctPixels(
+      at == null
+          ? 0
+          : (cells.rect(at).top + into).clamp(0.0, math.max(0.0, end)),
+    );
   }
 
   Future<void> openAlbums() async {
@@ -597,14 +661,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     }
   }
 
-  // A pill for one kind of media, or the filter within another collection.
-  String get showing => tab.kind ? tab.label : filter;
-
   // The same list until something about it changes, so its places are kept too.
   Object? listed;
   List<Media> list = const [];
   List<Media> current(Sift s) {
-    final now = (s, s.version, tab, album, search, filter, order);
+    final now = (s, s.version, album, search, filters.on.join(), order);
     if (listed != now) {
       listed = now;
       list = filtered(s);
@@ -613,30 +674,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   }
 
   List<Media> filtered(Sift s) {
-    if (tab == Collection.all &&
+    if (album == null &&
         search.isEmpty &&
-        filter == 'All media' &&
+        filters.isEmpty &&
         order == 'Newest') {
       return s.media;
     }
-    final items = s.media.where((m) {
-      if (album != null && !album!.contains(m.key)) return false;
-      if (tab == Collection.stars && !s.favourites.contains(m.key)) {
-        return false;
-      }
-      if (tab == Collection.reviewed && !s.states.containsKey(m.key)) {
-        return false;
-      }
-      if (showing == 'Photos' && m.video ||
-          showing == 'Videos' && !m.video ||
-          showing == 'Screenshots' && !m.screenshot) {
-        return false;
-      }
-      return search.isEmpty || m.searchText.contains(search);
-    }).toList();
+    final fits = filters.test(s);
+    final items = [
+      for (final m in s.media)
+        if ((album == null || album!.contains(m.key)) &&
+            fits(m) &&
+            (search.isEmpty || m.searchText.contains(search)))
+          m,
+    ];
     if (order == 'Largest') items.sort((a, b) => b.size.compareTo(a.size));
     if (order == 'Oldest') return items.reversed.toList();
-    if (tab == Collection.reviewed && order == 'Newest') {
+    if (filters.has(LibraryFilter.reviewed) && order == 'Newest') {
       items.sort((a, b) => s.reviews[b.key]!.compareTo(s.reviews[a.key]!));
     }
     return items;
@@ -668,7 +722,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     setState(() => loading = true);
     try {
       final keys = await s.gallery.album(path);
-      if (mounted && tab == Collection.albums) {
+      if (mounted && shelves) {
         setState(() {
           album = keys;
           title = path.name;
@@ -736,7 +790,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
   Future<void> pickSort() async {
     final result = await choose(context, 'Sort by', {
-      'Newest': tab == Collection.reviewed
+      'Newest': filters.has(LibraryFilter.reviewed)
           ? 'Recently reviewed'
           : 'Newest first',
       'Oldest': 'Oldest first',
@@ -750,21 +804,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     }
   }
 
-  void show(String value) => setState(() {
-    reset();
-    filter = value;
-  });
-  Future<void> pickFilter() async {
-    final result = await choose(context, 'Show', {
-      for (final f in ['All media', 'Photos', 'Videos', 'Screenshots']) f: f,
-    }, current: filter);
-    if (mounted && result != null) show(result);
+  void toggle(Media m) {
+    buzz();
+    select(m, !selected.contains(m.key));
+    final now = selected.isNotEmpty || choosing;
+    now != picking ? setState(() => picking = now) : picks.changed();
   }
 
-  void toggle(Media m) => setState(() {
-    select(m, !selected.contains(m.key));
-    picking = selected.isNotEmpty || choosing;
-  });
   Future<void> act(Sift s, Decision action) async {
     final removeStars =
         action == Decision.star && selected.every(s.favourites.contains);
@@ -794,7 +840,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     final s = TickerMode.of(context)
         ? ref.watch(siftProvider)
         : ref.read(siftProvider);
-    final albums = tab == Collection.albums && album == null;
+    final albums = shelves && album == null;
     final items = albums
         ? <Media>[]
         : finger != null && revision == s.revision
@@ -815,12 +861,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     visible = items;
     plan = (free: free, columns: _columns(s, free));
     source = (items, items.length, s.revision);
-    final removeStars =
-        selected.isNotEmpty && selected.every(s.favourites.contains);
     final folders = s.albums
         .where((p) => p.name.toLowerCase().contains(search))
         .toList();
-    final filtering = !albums && showing != 'All media';
     // The header stays while a finger is selecting, so photos do not move from
     // under it. It folds away once the finger lifts.
     final folded = picking && finger == null;
@@ -838,7 +881,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                     tween: Tween(end: folded ? 0 : 1),
                     duration: context.time(Motion.filter),
                     curve: Curves.easeOutCubic,
-                    child: chrome(s, albums, filtering, folders, items),
+                    child: chrome(s, albums, folders, items),
                     builder: (_, v, child) => v == 0
                         ? const SizedBox.shrink()
                         : ClipRect(
@@ -849,7 +892,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                             ),
                           ),
                   ),
-                  if (picking) selectionBar(items),
+                  if (picking)
+                    ListenableBuilder(
+                      listenable: picks,
+                      builder: (_, _) => selectionBar(items),
+                    ),
                 ],
               ),
               if (items.isNotEmpty) month(s, items),
@@ -861,12 +908,41 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                     ? SingleChildScrollView(
                         child: Message(
                           'No matches',
-                          tab == Collection.stars
+                          filters.on.length == 1 &&
+                                  filters.has(LibraryFilter.stars)
                               ? 'Favourite items by swiping up in a session.'
+                              : filters.on.length > 1
+                              ? 'Nothing here fits every filter.'
                               : 'Try another search or filter.',
+                          action: filters.isEmpty
+                              ? null
+                              : TextButton(
+                                  onPressed: () => refilter(filters.clear),
+                                  child: Text(
+                                    filters.on.length > 1
+                                        ? 'Clear all filters'
+                                        : 'Clear filter',
+                                  ),
+                                ),
                         ),
                       )
-                    : photos(s, items),
+                    : AnimatedBuilder(
+                        animation: regroup,
+                        child: photos(s, items),
+                        builder: (_, child) {
+                          final t = Curves.easeOutCubic.transform(
+                            regroup.value,
+                          );
+                          // The photos that stay never quite leave.
+                          return Opacity(
+                            opacity: .45 + .55 * t,
+                            child: Transform.translate(
+                              offset: Offset(0, 8 * (1 - t)),
+                              child: child,
+                            ),
+                          );
+                        },
+                      ),
               ),
             ],
           ),
@@ -878,11 +954,30 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
           child: IgnorePointer(
             ignoring: !picking,
             child: AnimatedSwitcher(
-              duration: context.time(Motion.filter),
+              duration: context.time(Motion.sheet),
+              reverseDuration: context.time(Motion.filter),
+              // Springs up from the edge in place of the tab bar.
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: animation.drive(
+                    Tween(
+                      begin: const Offset(0, .5),
+                      end: Offset.zero,
+                    ).chain(CurveTween(curve: Curves.easeOutBack)),
+                  ),
+                  child: child,
+                ),
+              ),
               child: picking
-                  ? _Actions(
-                      removeStars: removeStars,
-                      act: selected.isEmpty ? null : (d) => act(s, d),
+                  ? ListenableBuilder(
+                      listenable: picks,
+                      builder: (_, _) => _Actions(
+                        removeStars:
+                            selected.isNotEmpty &&
+                            selected.every(s.favourites.contains),
+                        act: selected.isEmpty ? null : (d) => act(s, d),
+                      ),
                     )
                   : const SizedBox.shrink(),
             ),
@@ -895,7 +990,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   Widget chrome(
     Sift s,
     bool albums,
-    bool filtering,
     List<AssetPathEntity> folders,
     List<Media> items,
   ) {
@@ -917,7 +1011,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                     quiet: true,
                     tooltip: 'Albums',
                     icon: const SiftIcon(Glyph.back),
-                    onPressed: () => switchTab(Collection.albums),
+                    onPressed: openShelves,
                   ),
                 Expanded(
                   child: Semantics(
@@ -997,44 +1091,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                     visible: searching,
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-                      child: searchField(albums, filtering),
+                      child: searchField(albums),
                     ),
                   ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     controller: strip,
                     padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
-                    child: Row(
-                      children: [
-                        for (final value in pills) ...[
-                          FilterPill(
-                            key: ValueKey(value),
-                            value.label,
-                            selected: value == tab,
-                            onTap: () {
-                              if (s.flag('haptic', true)) {
-                                HapticFeedback.selectionClick();
-                              }
-                              // Tapping the chosen one again lets it go.
-                              switchTab(value == tab ? Collection.all : value);
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          // The other pills already cover the whole gallery.
-                          if (value == tab &&
-                              !albums &&
-                              tab != Collection.all &&
-                              !tab.kind) ...[
-                            _FilterChip(
-                              filter,
-                              filtering ? () => show('All media') : pickFilter,
-                              on: filtering,
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                        ],
-                      ],
-                    ),
+                    child: chips(s),
                   ),
                   if (albums)
                     Padding(
@@ -1056,7 +1120,64 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
     );
   }
 
-  Widget searchField(bool albums, bool filtering) {
+  // What is on comes straight after All, where it can always be seen.
+  Widget chips(Sift s) {
+    void tick() {
+      if (s.flag('haptic', true)) HapticFeedback.selectionClick();
+    }
+
+    final on = filters.on;
+    final none = on.isEmpty && !shelves;
+    Widget chip(LibraryFilter f) => LibraryChip(
+      key: ValueKey(f),
+      f.label,
+      selected: filters.has(f),
+      onTap: () {
+        tick();
+        toggleFilter(f);
+      },
+    );
+    final shelf = LibraryChip(
+      key: const ValueKey('albums'),
+      'Albums',
+      selected: shelves,
+      onTap: () {
+        tick();
+        shelves ? showAll() : openShelves();
+      },
+    );
+    return GlidingRow(
+      children: [
+        LibraryChip(
+          key: const ValueKey('all'),
+          'All',
+          selected: none,
+          removable: false,
+          onTap: () {
+            if (none) return;
+            tick();
+            shelves ? showAll() : refilter(filters.clear);
+          },
+        ),
+        if (shelves) shelf,
+        for (final f in on) chip(f),
+        // Always in the row, so that it can fold in and out.
+        _ClearAll(
+          key: const ValueKey('clear'),
+          shown: on.length > 1,
+          onTap: () {
+            tick();
+            refilter(filters.clear);
+          },
+        ),
+        for (final f in LibraryFilter.values)
+          if (!filters.has(f)) chip(f),
+        if (!shelves) shelf,
+      ],
+    );
+  }
+
+  Widget searchField(bool albums) {
     final c = context.ink;
     OutlineInputBorder edge(Color color) => OutlineInputBorder(
       borderRadius: BorderRadius.circular(30),
@@ -1078,8 +1199,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
         prefixIcon: Icon(LucideIcons.search, size: 18, color: c.muted),
         hintText: albums
             ? 'Search albums'
-            : filtering
-            ? 'Search ${showing.toLowerCase()}'
+            : filters.on.length == 1
+            ? 'Search ${filters.on.single.label.toLowerCase()}'
+            : !filters.isEmpty
+            ? 'Search filtered items'
             : 'Search photos & albums',
         hintStyle: style(15, 480, c.muted),
         isDense: true,
@@ -1293,82 +1416,99 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
             controller: scroll,
             physics: ScrubPhysics(scrubbed, held: () => pinching),
             itemCount: items.length,
+            // Photos that stay keep their picture when others come and go.
+            findChildIndexCallback: (key) =>
+                indexes[(key as ValueKey<String>).value],
             gridDelegate: _LayoutDelegate(now, source, layout),
             itemBuilder: (context, i) {
               final m = items[i];
-              final active = selected.contains(m.key);
               final trash = s.states[m.key] == Decision.trash;
-              return Semantics(
-                label: m.title,
-                onLongPress: () => toggle(m),
-                selected: active,
-                button: true,
-                child: GestureDetector(
-                  onTap: () => pinching
-                      ? null
-                      : picking
-                      ? toggle(m)
-                      : preview(
-                          context,
-                          m,
-                          size: side,
-                          items: items,
-                          initialIndex: i,
+              // The same widget for as long as the photo is, whether or not it
+              // is picked.
+              final photo = MediaHero(
+                m,
+                child: MediaTile(m, radius: radius, size: side),
+              );
+              return Pickable(
+                key: ValueKey(m.key),
+                picks: picks,
+                picked: () => selected.contains(m.key),
+                builder: (context, active, flipped) => Semantics(
+                  label: m.title,
+                  onLongPress: () => toggle(m),
+                  selected: active,
+                  button: true,
+                  child: GestureDetector(
+                    onTap: () => pinching
+                        ? null
+                        : picking
+                        ? toggle(m)
+                        : preview(
+                            context,
+                            m,
+                            size: side,
+                            items: items,
+                            initialIndex: i,
+                          ),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Shows around a selected photo as it shrinks.
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(radius),
+                            color: c.mat,
+                          ),
                         ),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      // Shows around a selected photo as it shrinks.
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(radius),
-                          color: c.mat,
-                        ),
-                      ),
-                      AnimatedScale(
-                        scale: active ? .93 : 1,
-                        duration: context.time(Motion.filter),
-                        curve: Curves.easeOutCubic,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            MediaHero(
-                              m,
-                              child: MediaTile(m, radius: radius, size: side),
-                            ),
-                            if (edged > 0)
-                              IgnorePointer(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(radius),
-                                    border: Border.all(
-                                      color: c.line.withValues(alpha: edged),
+                        AnimatedScale(
+                          scale: active ? pickedScale : 1,
+                          duration: context.time(Motion.pick),
+                          curve: Curves.easeOutCubic,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              photo,
+                              if (edged > 0)
+                                IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(
+                                        radius,
+                                      ),
+                                      border: Border.all(
+                                        color: c.line.withValues(alpha: edged),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      if (!picking && (trash || s.favourites.contains(m.key)))
-                        Positioned(
-                          right: 5,
-                          top: 5,
-                          child: CircleAvatar(
-                            radius: 12,
-                            backgroundColor: c.scrim,
-                            child: Icon(
-                              trash ? LucideIcons.trash2 : Icons.favorite,
-                              size: 15,
-                              color: trash ? c.onMedia.coral : c.onMedia.gold,
-                            ),
+                              PickEdge(active, color: c.lime, radius: radius),
+                            ],
                           ),
                         ),
-                      if (!picking && s.isProtected(m))
-                        const Positioned(left: 5, top: 5, child: LockBadge()),
-                      if (picking)
-                        Positioned(right: 5, top: 5, child: PickMark(active)),
-                    ],
+                        if (!picking && (trash || s.favourites.contains(m.key)))
+                          Positioned(
+                            right: 5,
+                            top: 5,
+                            child: CircleAvatar(
+                              radius: 12,
+                              backgroundColor: c.scrim,
+                              child: Icon(
+                                trash ? LucideIcons.trash2 : Icons.favorite,
+                                size: 15,
+                                color: trash ? c.onMedia.coral : c.onMedia.gold,
+                              ),
+                            ),
+                          ),
+                        if (!picking && s.isProtected(m))
+                          const Positioned(left: 5, top: 5, child: LockBadge()),
+                        if (picking)
+                          Positioned(
+                            right: 5,
+                            top: 5,
+                            child: PickMark(active, pop: flipped),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               );
@@ -1382,52 +1522,26 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
 
 typedef _Face = ({Media? cover, int? count});
 
-// Which kinds of media a collection shows. Tapping it chooses one, or goes back
-// to showing everything.
-class _FilterChip extends StatelessWidget {
-  const _FilterChip(this.label, this.tap, {required this.on});
-  final String label;
-  final VoidCallback tap;
-  final bool on;
+class _ClearAll extends StatelessWidget {
+  const _ClearAll({super.key, required this.shown, required this.onTap});
+  final bool shown;
+  final VoidCallback onTap;
   @override
-  Widget build(BuildContext context) {
-    final c = context.ink;
-    return Semantics(
-      button: true,
-      label: on ? 'Clear $label filter' : 'Filter media',
-      excludeSemantics: true,
-      onTap: tap,
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: Colors.transparent,
-        onTap: tap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 5),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 34),
-            padding: const EdgeInsets.only(left: 14, right: 10),
-            decoration: ShapeDecoration(
-              shape: StadiumBorder(side: BorderSide(color: c.line)),
-              color: c.surface,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(label, style: style(14, 600, c.text)),
-                const SizedBox(width: 5),
-                Icon(
-                  on ? LucideIcons.x : LucideIcons.chevronDown,
-                  size: 14,
-                  color: c.muted,
-                ),
-              ],
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(end: shown ? 1 : 0),
+    duration: context.time(Motion.chip),
+    curve: Curves.easeOutCubic,
+    child: QuietAction('Clear all', onTap, size: 13.5),
+    builder: (_, t, child) => t == 0
+        ? const SizedBox.shrink()
+        : ClipRect(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: t,
+              child: Opacity(opacity: t, child: child),
             ),
           ),
-        ),
-      ),
-    );
-  }
+  );
 }
 
 // Takes the tab bar's place while photos are picked.

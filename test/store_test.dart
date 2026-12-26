@@ -61,6 +61,22 @@ void main() {
     await s.db.close();
     await temp.delete(recursive: true);
   });
+  test(
+    'opens after an upgrade, also when an earlier version was in between',
+    () async {
+      await s.db.insert('scans', {'media': 'a', 'visual': 7, 'focus': 40.0});
+      for (final kept in [true, false]) {
+        // An older app writes its own number, and never drops the column.
+        if (!kept) await s.db.execute('ALTER TABLE scans DROP COLUMN bytes');
+        await s.db.execute('PRAGMA user_version=4');
+        await s.db.close();
+        s = await open();
+        final row = (await s.db.query('scans', where: "media='a'")).single;
+        expect((row['visual'], row['bytes']), (7, null));
+      }
+    },
+  );
+
   test('favourites persist independently of review and deletion', () async {
     final video = s.media.last;
     await s.favourite([video], true);

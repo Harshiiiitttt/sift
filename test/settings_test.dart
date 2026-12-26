@@ -259,7 +259,7 @@ void main() {
       await tester.tap(find.byType(MediaTile).first);
       await tester.pumpAndSettle();
       expect(find.text('1 selected'), findsOneWidget);
-      expect(tile(tester, 0).width, closeTo(cell * .93, .01));
+      expect(tile(tester, 0).width, closeTo(cell * .965, .01));
       await tester.tap(find.byType(MediaTile).first);
       await tester.pumpAndSettle();
       expect(find.text('0 selected'), findsOneWidget);
@@ -297,14 +297,14 @@ void main() {
       await work(tester);
       await capture(tester, 'settings-$name');
       expect(find.text('1.42 GB  freed'), findsOneWidget);
-      expect(find.text('Next: 5 GB'), findsOneWidget);
+      expect(find.text('Next: 2 GB'), findsOneWidget);
       expect(
         tester
             .widget<LinearProgressIndicator>(
               find.byType(LinearProgressIndicator),
             )
             .value,
-        closeTo(.284, .001),
+        closeTo(.71, .001),
       );
       Future<void> tap(Finder target) async {
         await tester.ensureVisible(target);
@@ -343,8 +343,9 @@ void main() {
       expect(find.text('Right deletes · Relaxed'), findsOneWidget);
 
       await tap(find.text('Default session'));
-      await tap(find.text('25 items'));
-      expect(s.limit, 25);
+      expect(find.text('20 items'), findsNothing);
+      await tap(find.text('50 items'));
+      expect(s.limit, 50);
       await tap(find.text('Include videos'));
       expect(s.prefs['videos'], false);
       expect(find.text('Off · 20 items goal'), findsOneWidget);

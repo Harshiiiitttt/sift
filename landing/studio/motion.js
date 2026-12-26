@@ -1,5 +1,7 @@
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const root=document.documentElement
+const viewport=$('#viewport-size')
+let sceneHeight=0
 const topOf=el=>el.getBoundingClientRect().top+scrollY
 // Measuring reads the whole page first and writes afterwards, and only what has changed, so
 // the browser lays the page out once instead of after every value.
@@ -126,18 +128,19 @@ const brand=$('header .brand'),cardsOut=all('.nav-item').map(el=>({el,side:el.cl
 let headerHeight=72,navOpen=false,sheet=0,navFrame=0,sheetMove=null
 function place(instant=false){
  const link=focused||hovered||current
- if(compact.matches||!link||(link===placed&&!instant))return
+ if(!navOpen||compact.matches||!link||(link===placed&&!instant))return
  const from=placed
  placed=link
- const {x}=cardsOut.find(card=>card.el===link),ends=[x,x+link.offsetWidth-7]
+ const {x,width}=cardsOut.find(card=>card.el===link),ends=[x,x+width-7]
  const forward=from&&x>cardsOut.find(card=>card.el===from).x
+ const origins=from&&!instant&&!reduced.matches&&navigation.classList.contains('placed')
+   ?brackets.map(el=>getComputedStyle(el).transform):null
  brackets.forEach((el,i)=>{
-   const origin=getComputedStyle(el).transform
    el.getAnimations().forEach(a=>a instanceof CSSTransition||a.cancel())
    el.style.transform='translateX('+ends[i]+'px)'
-   if(!from||instant||reduced.matches||!navigation.classList.contains('placed'))return
+   if(!origins)return
    // The leading corner arrives first and the trailing one closes around the label.
-   el.animate([{transform:origin},{transform:el.style.transform}],
+   el.animate([{transform:origins[i]},{transform:el.style.transform}],
     {duration:(i===1)===forward?230:360,easing:'cubic-bezier(.2,.75,.22,1)'})
  })
 }
@@ -233,7 +236,8 @@ function layoutNav(){
  cardsOut.forEach(card=>{
    const half=card.el.parentElement,inside=compact.matches?0:half.offsetLeft
    card.x=inside+card.el.offsetLeft
-   card.dx=middle-(card.x+card.el.offsetWidth/2)
+   card.width=card.el.offsetWidth
+   card.dx=middle-(card.x+card.width/2)
    card.dy=compact.matches?-(card.el.offsetTop+card.el.offsetHeight/2+headerHeight/2):0
    card.reach=Math.max(60,Math.hypot(card.dx,card.dy))
  })
@@ -324,7 +328,7 @@ document.addEventListener('keydown',e=>{
  if(e.key!=='Escape')return
  if(navOpen)menu(false,true)
 })
-compact.onchange=()=>{hovered=focused=null;layoutNav()}
+compact.onchange=()=>{hovered=focused=null;remeasure()}
 
 /* ---------- App showcase ---------- */
 const app=$('.app'),appStage=$('.app-stage'),appList=$('#app-list')
@@ -332,17 +336,15 @@ const tabs=all('[data-tab]'),screens=all('.screen'),proofs=all('.proofs')
 let tab=-1,appPinned=false,appTop=0,appStep=1,picked=null,pickTimer
 appList.setAttribute('role','tablist')
 const mark=$('.tab-mark')
-let markMotion
+let markMotion,tabRects=[]
 function placeMark(animated=false){
- const el=tabs[tab]
- if(!el)return
- const size=compactApp?el.offsetWidth:el.offsetHeight-1
- const at=compactApp?el.offsetLeft:el.offsetTop+1
- const pose=(start,length)=>compactApp?'translate('+start+'px,'+(el.offsetTop+el.offsetHeight-2)+'px) scaleX('+length/size+')':'translateY('+start+'px) scaleY('+length/size+')'
- const now=new DOMMatrix(getComputedStyle(mark).transform)
+ if(!tabRects[tab])return
+ const {at,size,bottom}=tabRects[tab]
+ const pose=(start,length)=>compactApp?'translate('+start+'px,'+bottom+'px) scaleX('+length/size+')':'translateY('+start+'px) scaleY('+length/size+')'
+ const now=animated&&!reduced.matches?new DOMMatrix(getComputedStyle(mark).transform):null
  markMotion?.cancel()
  mark.style.transform=pose(at,size)
- if(!animated||reduced.matches)return
+ if(!now)return
  // The leading end sets off first; the trailing end closes up into the chosen row.
  const from=compactApp?now.e:now.f,length=size*(compactApp?now.a:now.d)
  const start=Math.min(from,at),end=Math.max(from+length,at+size)
@@ -358,6 +360,7 @@ let compactApp=false
 function showTab(index){
  if(index===tab)return
  tab=index
+ placeMark(true)
  tabs.forEach((el,i)=>{
    el.setAttribute('aria-selected',String(i===index))
    el.tabIndex=i===index?0:-1
@@ -365,7 +368,6 @@ function showTab(index){
    screens[i].classList.toggle('past',i<index)
    proofs[i].classList.toggle('on',i===index)
  })
- placeMark(true)
 }
 function measureApp(){
  appPinned=getComputedStyle(appStage).position==='sticky'
@@ -374,6 +376,9 @@ function measureApp(){
  if(appList.getAttribute('aria-orientation')!==facing)pending.push(()=>appList.setAttribute('aria-orientation',facing))
  appTop=topOf(app)-headerHeight
  appStep=(app.offsetHeight-appStage.offsetHeight)/tabs.length||1
+ tabRects=tabs.map(el=>compactApp
+   ?{at:el.offsetLeft,size:el.offsetWidth,bottom:el.offsetTop+el.offsetHeight-2}
+   :{at:el.offsetTop+1,size:el.offsetHeight-1})
  setLater(appList,'--th',tabs[0].offsetHeight-1+'px')
  setLater(appList,'--tw',tabs[0].offsetWidth+'px')
 }
@@ -470,10 +475,17 @@ field.addEventListener('pointerleave',()=>fanStack(''))
 const habit=$('#habit'),dayButtons=all('.day'),paces=all('[data-goal]'),daySheet=$('.day-sheet')
 const week=[['Monday',[8,5,0]],['Tuesday',[1,4,8]],['Wednesday',[3,2,1]],['Thursday',[7,0,4]],['Friday',[6,3,5]],['Saturday',[2,1,6]],['Sunday',[4,8,3]]]
 const FULL=[1,1,1,1,.55,0,0]
-let goal=20,openDay=-1,chosen=false,habitFrom=0,habitTo=1,filled=[]
+let goal=20,openDay=-1,chosen=false,habitFrom=0,habitTo=1,filled=[],habitProgress=-1
+const dayPrints=all('.day-prints .pic')
+const note=$('#day-note'),noteText=note.querySelector('span')
+function fullDay(){
+ const liked=Math.round(goal*.1),later=Math.round(goal*.2)
+ return goal+' photos: '+(goal-liked-later)+' kept, '+liked+(liked===1?' favourite, ':' favourites, ')+later+' to review'
+}
 function describe(){
- const target=Math.round(goal*FULL[openDay]),liked=Math.round(target*.1),later=Math.round(target*.2)
- $('#day-note').textContent=!target?goal+' photos to go':FULL[openDay]<1?target+' of '+goal+' photos so far':target+' photos: '+(target-liked-later)+' kept, '+liked+(liked===1?' favourite, ':' favourites, ')+later+' to review'
+ const target=Math.round(goal*FULL[openDay])
+ const text=!target?goal+' photos to go':FULL[openDay]<1?target+' of '+goal+' photos so far':note.dataset.full
+ if(noteText.textContent!==text)noteText.textContent=text
 }
 function showDay(index){
  if(index===openDay)return
@@ -482,8 +494,8 @@ function showDay(index){
  dayButtons.forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)))
  $('#day-name').textContent=week[index][0]
  describe()
- const prints=all('.day-prints .pic'),swap=()=>{
-   prints.forEach((el,i)=>{const id=week[openDay][1][i];el.style.setProperty('--c',id%3);el.style.setProperty('--r',Math.floor(id/3))})
+ const swap=()=>{
+   dayPrints.forEach((el,i)=>{const id=week[openDay][1][i];el.style.setProperty('--c',id%3);el.style.setProperty('--r',Math.floor(id/3))})
    daySheet.classList.remove('shut')
  }
  clearTimeout(daySheet.timer)
@@ -495,6 +507,7 @@ function showDay(index){
 dayButtons.forEach((el,i)=>el.onclick=()=>{chosen=true;showDay(i)})
 function setGoal(value,focus=false){
  goal=value
+ note.dataset.full=fullDay()
  paces.forEach(el=>{
    const on=+el.dataset.goal===value
    el.setAttribute('aria-checked',String(on))
@@ -547,22 +560,28 @@ function arrange(){
 }
 function measureScenes(){
  arrange()
- const top=topOf(scraps),span=scraps.offsetHeight-innerHeight
- sortedAt=span>innerHeight*.5?top+span*.76:-1
- arrivedAt=topOf(footer)+(footer.offsetHeight-innerHeight)*.84
+ const top=topOf(scraps),span=scraps.offsetHeight-sceneHeight
+ sortedAt=getComputedStyle($('.scraps-stage')).position==='sticky'?top+span*.76:-1
  const start=topOf(habit),pinned=getComputedStyle($('.habit-stage')).position==='sticky'
- habitFrom=start-innerHeight*(pinned?.3:.6)
- habitTo=pinned?start+habit.offsetHeight-innerHeight-innerHeight*.12:habitFrom+Math.min(habit.offsetHeight,innerHeight)*1.05
+ habitFrom=start-sceneHeight*(pinned?.3:.6)
+ habitTo=pinned?start+habit.offsetHeight-sceneHeight*1.12:habitFrom+Math.min(habit.offsetHeight,sceneHeight)*1.05
 }
+let arrived=false
 function followScenes(y){
  const settled=sortedAt<0||y>=sortedAt
- if(settled!==sorted||!y){
+ if(settled!==sorted){
    sorted=settled
    scraps.classList.toggle('sorted',sorted)
    if(!sorted)fanStack('')
  }
- footer.classList.toggle('arrived',reduced.matches||y>=arrivedAt)
+ const atEnd=reduced.matches||y>=arrivedAt
+ if(atEnd!==arrived){
+   arrived=atEnd
+   footer.classList.toggle('arrived',arrived)
+ }
  const p=reduced.matches?1:clamp((y-habitFrom)/(habitTo-habitFrom))
+ if(p===habitProgress)return
+ habitProgress=p
  let last=0
  dayButtons.forEach((el,i)=>{
    const d=Math.round(Math.min(FULL[i],smooth((p-.05-i*.19)/.145))*200)/200
@@ -570,6 +589,7 @@ function followScenes(y){
    if(d===filled[i])return
    filled[i]=d
    el.style.setProperty('--d',d)
+   el.classList.toggle('filling',d>0&&d<FULL[i])
    el.classList.toggle('done',d===1)
  })
  // Scrolling opens the day being filled, until a visitor picks one. Leaving resets that.
@@ -617,6 +637,7 @@ const tracks=[
  ...all('.mini .pic').map(el=>[el,el.parentElement,cover(.1,.55)])
 ].map(([els,track,range])=>({els:typeof els==='string'?all(els):[els],track:typeof track==='string'?$(track):track,range}))
 tracks.film=tracks.find(t=>t.els[0].matches('.film'))
+const endTracks=tracks.filter(t=>t.track===footer&&(!native||t===tracks.film))
 let limit=1,tops=[],frame=0
 const travel=$('.travel'),ticks=$('.ticks')
 // Seven spare ticks stand in for the ones closest to the marker and grow with proximity.
@@ -649,11 +670,11 @@ function loadFilm(){
  const next=Math.max(1,Math.min(6,Math.floor((innerWidth/2-reelFrames[0].offsetWidth*.42)/step)))
  if(next!==reach){
    reach=next
-   const set=(el,id)=>{el.style.setProperty('--c',id%3);el.style.setProperty('--r',Math.floor(id/3))}
+   const set=(el,id)=>{setLater(el,'--c',id%3);setLater(el,'--r',Math.floor(id/3))}
    reelFrames.forEach((el,i)=>{
      set(el,filler[i%6])
    })
-   leaves.forEach((el,i)=>reelFrames[middle+(i-1)*reach].append(el))
+   pending.push(()=>leaves.forEach((el,i)=>reelFrames[middle+(i-1)*reach].append(el)))
  }
  all('.fan .pic').forEach((el,i)=>setLater(el,'--x0',[-1,1,0][i]*reach*step+'px'))
 }
@@ -664,99 +685,147 @@ function placePrints(){
  setLater(fan,'--dy',ending.offsetHeight/2-(stageTop(fan)+fan.offsetHeight/2)+'px')
  setLater(fan,'--fs',frame.offsetWidth/fan.offsetWidth)
 }
-let settling=false
+let settling=false,slim=false,showStrays=false,filmPinned=false
+const strays=all('.strays .pic')
 const rulerMarks=sections.map(()=>ticks.appendChild(document.createElement('i')))
+// The footer finishes at the actual scroll limit. A toolbar change only needs
+// this arithmetic, never a new layout of the cards, text or pinned stages.
+let pageHeight=0,endBox,windowHeight=0
+function measureEnd(height){
+ windowHeight=height
+ limit=Math.max(1,pageHeight-height)
+ arrivedAt=endBox.top+(endBox.height-height)*.84
+ for(const t of endTracks)[t.start,t.end]=t.range(endBox,height)
+ if(rulerWidth)tops.forEach((top,i)=>setLater(rulerMarks[i],'left',clamp((top-headerHeight)/limit)*100+'%'))
+}
 function measure(){
+ sceneHeight=viewport.getBoundingClientRect().height||innerHeight
  headerHeight=header.offsetHeight
+ showStrays=!!strays[0].offsetWidth
  // The ending is pinned only when the whole closing composition fits under the header.
  const coda=$('.coda')
- const canPin=matchMedia('(min-height:620px)').matches&&codaHeight(coda)<=innerHeight-headerHeight+1
- footer.classList.toggle('tall',!canPin)
+ filmPinned=matchMedia('(min-height:620px)').matches&&codaHeight(coda)<=sceneHeight-headerHeight+1
+ footer.classList.toggle('tall',!filmPinned)
  placePrints()
  rulerWidth=ticks.offsetWidth
- limit=Math.max(1,root.scrollHeight-innerHeight)
+ pageHeight=root.scrollHeight
  tops=sections.map(topOf)
- tops.forEach((top,i)=>setLater(rulerMarks[i],'left',clamp((top-headerHeight)/limit)*100+'%'))
- for(const t of tracks){
-   // Native timelines need no numbers of their own; only the film's inertia looks at them.
-   if(native&&t!==tracks.film)continue
-   const box=t.track&&{top:topOf(t.track),height:t.track.offsetHeight}
-   ;[t.start,t.end]=t.range(box,innerHeight)
+ const boxOf=el=>{
+   const {top,height}=el.getBoundingClientRect()
+   return {top:top+scrollY,height}
+ }
+ endBox=boxOf(footer)
+ measureEnd(innerHeight)
+ if(!native){
+   const boxes=new Map()
+   for(const t of tracks){
+     if(t.track!==footer){
+       if(t.track&&!boxes.has(t.track))boxes.set(t.track,boxOf(t.track))
+       ;[t.start,t.end]=t.range(boxes.get(t.track),sceneHeight)
+     }
+     // The comparison temporarily suspends its own animation while open.
+     t.active=t.els.filter(el=>el.getClientRects().length&&(el.matches('.spread')||getComputedStyle(el).animationName!=='none'))
+     t.p=undefined
+   }
  }
  measureApp()
  measureScenes()
  writeAll()
  placeMark()
- layoutNav()
- place(true)
- update()
+ if(navOpen){layoutNav();place(true)}
 }
-function update(){
- frame=0
- const y=scrollY
+function update(y){
+ followApp(y)
  if(rulerWidth){
    if(!native||reduced.matches)travel.style.setProperty('--progress',clamp(y/limit))
    bendRuler(y)
  }
- header.classList.toggle('slim',y>innerHeight*.6)
+ const lift=y>sceneHeight*.6
+ if(lift!==slim){
+   slim=lift
+   header.classList.toggle('slim',slim)
+ }
  if(!target){
-   const line=y+headerHeight+Math.min(180,innerHeight*.24)
+   const line=y+headerHeight+Math.min(180,sceneHeight*.24)
    select(links[Math.max(0,tops.findLastIndex(top=>top<=line))])
  }
- followApp(y)
  followScenes(y)
  if(native||reduced.matches)return
  for(const t of tracks){
+   if(!t.active.length||t.end<=t.start)continue
    const p=clamp((y-t.start)/(t.end-t.start))
    if(p===t.p)continue
    t.p=p
-   t.els.forEach(el=>el.style.setProperty('--p',p))
+   t.active.forEach(el=>el.style.setProperty('--p',p))
  }
 }
-function schedule(){frame||=requestAnimationFrame(update)}
-// The film picks up a little of the scroll speed and glides to rest. It lets go of
-// that before the prints leave, because they start exactly on its middle frames.
+// Scroll input, layout invalidations and the two velocity effects share one frame.
+// Always sample the actual position. Only the decorative tilt and film have inertia.
 const film=$('.film')
-let slip=0,filmFrame=0,filmY=0,filmTime=0
-function slideFilm(now){
- const passed=Math.max(1,now-filmTime),speed=clamp(Math.abs(scrollY-filmY)/passed/4)*Math.sign(scrollY-filmY)
- const box=tracks.film,handoff=box.end,hold=clamp((handoff-scrollY)/(innerHeight*.3))
- filmY=scrollY;filmTime=now
- slip+=(-speed*90-slip)*(1-Math.exp(-passed/130))
- if(Math.abs(slip)<.3&&!speed)slip=0
- film.style.translate=slip*hold+'px 0'
- filmFrame=slip||speed?requestAnimationFrame(slideFilm):0
+let dirty=false,measuring=false,previousY=scrollY,previousTime=0,slip=0,lean=0
+function tick(now){
+ frame=0
+ const y=scrollY,elapsed=Math.max(1,Math.min(50,now-previousTime||16))
+ const speed=Math.max(-1,Math.min(1,(y-previousY)/elapsed/4))
+ previousTime=now
+ previousY=y
+ if(measuring){measuring=false;measure()}
+ else if(windowHeight!==innerHeight){measureEnd(innerHeight);writeAll()}
+ if(dirty){dirty=false;update(y)}
+ const {start,end}=tracks.film
+ const inFilm=filmPinned&&!reduced.matches&&y>start&&y<end
+ const inHero=showStrays&&!reduced.matches&&y<sceneHeight*1.4
+ if(inFilm||slip){
+   // Give up the extra travel before the three prints leave their frames.
+   slip=inFilm?slip+(-speed*90-slip)*(1-Math.exp(-elapsed/130)):0
+   if(!speed&&Math.abs(slip)<.3)slip=0
+   film.style.translate=slip?slip*clamp((end-y)/(sceneHeight*.3))+'px 0':''
+ }
+ if(inHero||lean){
+   lean=inHero?lean+(speed*2-lean)*(1-Math.exp(-elapsed/80)):0
+   if(!speed&&Math.abs(lean)<.02)lean=0
+   strays.forEach((el,i)=>{el.style.rotate=lean?(i?-1:1)*lean+'deg':''})
+ }
+ if(slip||lean)frame||=requestAnimationFrame(tick)
+}
+function schedule(){
+ dirty=true
+ frame||=requestAnimationFrame(tick)
 }
 addEventListener('scroll',()=>{
- if(!filmFrame&&!reduced.matches&&scrollY>tracks.film.start&&scrollY<tracks.film.end){
-   filmTime=performance.now()-16
-   filmFrame=requestAnimationFrame(slideFilm)
- }else if(!filmFrame)filmY=scrollY
  if(target){clearTimeout(release);release=setTimeout(letGo,180)}
+ if(!cueGone)hideCue()
  schedule()
 },{passive:true})
-let measuring=0
-const remeasure=()=>{if(!settling)measuring||=requestAnimationFrame(()=>{measuring=0;measure()})}
-addEventListener('resize',remeasure)
-screen.orientation?.addEventListener('change',remeasure)
-window.visualViewport?.addEventListener('resize',remeasure)
+function remeasure(){
+ if(settling)return
+ measuring=true
+ schedule()
+}
+addEventListener('resize',()=>{if(windowHeight!==innerHeight)schedule()})
 addEventListener('load',()=>{
  if(arrival!=='navigate')land()
  // Until now an opened section link lands at once; from here on, links glide.
  requestAnimationFrame(()=>root.classList.add('ready'))
 })
-// The first report only repeats the size that was just measured.
-let mainSize=''
-new ResizeObserver(([entry])=>{
- const {width,height}=entry.contentRect,size=width+'x'+height
- if(mainSize&&size!==mainSize)remeasure()
- mainSize=size
-}).observe(main)
+// A toolbar or a pinch zoom can fire dozens of visualViewport resize events
+// without changing either layout box. Rotation, fonts and real resizes do change them.
+const sizes=new WeakMap()
+const observer=new ResizeObserver(entries=>{
+ for(const {target,contentRect:{width,height}} of entries){
+   const last=sizes.get(target)
+   sizes.set(target,{width,height})
+   if(last&&(width!==last.width||height!==last.height))remeasure()
+ }
+})
+observer.observe(viewport)
+observer.observe(main)
 document.fonts.ready.then(remeasure)
 document.fonts.addEventListener('loadingdone',remeasure)
 reduced.addEventListener('change',remeasure)
 showTab(0)
 measure()
+update(scrollY)
 // Coming back from another site returns to the same place, and a reload to a section
 // only if the opened address named one.
 const arrival=performance.getEntriesByType('navigation')[0]?.type
@@ -845,7 +914,6 @@ document.addEventListener('pointermove',e=>{
 },{passive:true})
 document.addEventListener('pointerdown',()=>cue.classList.add('pressed'))
 for(const type of ['pointerup','pointercancel'])document.addEventListener(type,()=>cue.classList.remove('pressed'))
-addEventListener('scroll',hideCue,{passive:true})
 root.addEventListener('pointerleave',hideCue)
 
 /* ---------- Hero photographs ---------- */
@@ -870,23 +938,6 @@ prints.forEach(el=>{
  }
 })
 
-// The two prints at the frame's edges lean a little with quick scrolling and settle upright.
-const strays=all('.strays .pic')
-let leanNow=0,leanFrame=0,leanY=0
-let leanTime=0
-function leanStrays(now){
- const passed=Math.min(50,now-leanTime||16),speed=Math.max(-1,Math.min(1,(scrollY-leanY)/passed/4))
- leanTime=now
- leanY=scrollY
- leanNow+=(speed*2-leanNow)*(1-Math.exp(-passed/80))
- if(!speed&&Math.abs(leanNow)<.02)leanNow=0
- strays.forEach((el,i)=>{el.style.rotate=(i?-1:1)*leanNow+'deg'})
- leanFrame=leanNow||speed?requestAnimationFrame(leanStrays):0
-}
-addEventListener('scroll',()=>{
- if(!reduced.matches&&scrollY<innerHeight*1.4)leanFrame||=requestAnimationFrame(leanStrays)
- else if(!leanFrame)leanY=scrollY
-},{passive:true})
 
 // Five quick taps on the logo shuffle the photographs in view and put every one back.
 let taps=[],shuffling=false

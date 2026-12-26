@@ -11,7 +11,8 @@ if(location.hash){
   if(performance.getEntriesByType('navigation')[0]?.type!=='reload'||history.state?.linked)history.replaceState({...history.state,linked:true},'')
   else history.replaceState(null,'',location.pathname+location.search)
 }
-document.documentElement.classList.add('js',CSS.supports('animation-timeline:view()')&&CSS.supports('timeline-scope:--a')?'native':'scrub')
+const timelines=CSS.supports('animation-timeline:view()')&&CSS.supports('animation-range:entry 75% contain 100%')&&CSS.supports('view-timeline-inset:0px calc(100% - 100svh)')
+document.documentElement.classList.add('js',timelines?'native':'scrub')
 let saved=null
 try{saved=localStorage.getItem('sift-theme')}catch{}
 if(saved?saved==='light':matchMedia('(prefers-color-scheme:light)').matches)document.documentElement.classList.add('light')
@@ -57,6 +58,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
  for(const t of kinds)addEventListener(t,end,{capture:true,passive:true})
 })()
 </script>
+<div id="viewport-size" aria-hidden="true"></div>
 <a class="skip" href="#how">Skip to How it works</a>
 <header>
   <div class="bar">
@@ -182,7 +184,7 @@ if(location.protocol.startsWith('http'))for(const name of ['Inter','BigShoulders
     </div>
     <div class="week-view">
       <div class="days" role="group" aria-label="Sample week"><button class="day" type="button" data-day="0" aria-pressed="false" aria-label="Monday"><span class="name">Mon</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:2;--r:2"></i></span></button><button class="day" type="button" data-day="1" aria-pressed="false" aria-label="Tuesday"><span class="name">Tue</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:0"></i></span></button><button class="day" type="button" data-day="2" aria-pressed="false" aria-label="Wednesday"><span class="name">Wed</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:0;--r:1"></i></span></button><button class="day" type="button" data-day="3" aria-pressed="false" aria-label="Thursday"><span class="name">Thu</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:2"></i></span></button><button class="day" type="button" data-day="4" aria-pressed="false" aria-label="Friday"><span class="name">Fri</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:0;--r:2"></i></span></button><button class="day" type="button" data-day="5" aria-pressed="false" aria-label="Saturday"><span class="name">Sat</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:2;--r:0"></i></span></button><button class="day" type="button" data-day="6" aria-pressed="false" aria-label="Sunday"><span class="name">Sun</span><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16.5"/><circle class="arc" pathLength="1" cx="20" cy="20" r="16.5"/><path class="tick" pathLength="1" d="m13.5 20.5 4.5 4.5 9-10"/></svg><span class="slice"><i class="pic" style="--c:1;--r:1"></i></span></button></div>
-      <div class="day-sheet"><div class="day-prints" aria-hidden="true"><i class="pic"></i><i class="pic"></i><i class="pic"></i></div><div><h3 id="day-name">Monday</h3><p id="day-note" aria-live="polite"></p><p class="sample">Sample week</p></div></div>
+      <div class="day-sheet"><div class="day-prints" aria-hidden="true"><i class="pic"></i><i class="pic"></i><i class="pic"></i></div><div><h3 id="day-name">Monday</h3><p id="day-note" aria-live="polite"><span></span></p><p class="sample">Sample week</p></div></div>
     </div>
   </div>
 </section>

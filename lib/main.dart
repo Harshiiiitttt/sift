@@ -19,16 +19,10 @@ import 'browse.dart';
 import 'library.dart';
 import 'settings.dart';
 import 'smart.dart';
-import 'sharing.dart';
-import 'telemetry.dart';
 import 'tutorial.dart';
 
-final _sinceStart = Stopwatch();
-
 Future<void> main() async {
-  _sinceStart.start();
   WidgetsFlutterBinding.ensureInitialized();
-  watchErrors();
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks([
       'Inter',
@@ -75,7 +69,7 @@ class _AppState extends ConsumerState<App> {
   static const tabs = ['/home', '/clean', '/library'];
   late final router = GoRouter(
     initialLocation: ref.read(siftProvider).flag('onboarded') ? '/home' : '/',
-    observers: [FromTop(), if (Telemetry.address.isNotEmpty) PageWatch()],
+    observers: [FromTop()],
     routes: [
       GoRoute(path: '/', builder: (_, s) => const Welcome()),
       StatefulShellRoute(
@@ -152,19 +146,9 @@ class _AppState extends ConsumerState<App> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) scan.start();
     });
-    final telemetry = ref.read(siftProvider).telemetry..begin();
-    if (_sinceStart.isRunning) {
-      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
-        telemetry.measureOnce('startup', _sinceStart.elapsedMilliseconds);
-        _sinceStart.stop();
-      });
-    }
     GestureBinding.instance.pointerRouter.addGlobalRoute(touched);
     life = AppLifecycleListener(
-      onPause: () {
-        scan.paused = true;
-        ref.read(siftProvider).telemetry.flush();
-      },
+      onPause: () => scan.paused = true,
       onResume: () {
         scan.paused = false;
         scan.wake();
@@ -556,20 +540,13 @@ class _WelcomeState extends ConsumerState<Welcome> {
                     ),
                     gap,
                     Text(
-                      s.telemetry.available
-                          ? 'Sift works offline. No accounts or ads, and your photos are never uploaded.'
-                          : 'Sift works offline. No accounts, uploads, or ads.',
+                      'Sift works offline. No accounts, uploads, or ads.',
                       textAlign: TextAlign.center,
                       style: style(16, 470, context.ink.muted),
                     ),
                     const SizedBox(height: 28),
                     for (final e in [
-                      (
-                        LucideIcons.shieldCheck,
-                        s.telemetry.available
-                            ? 'Photos checked on-device'
-                            : '100% on-device',
-                      ),
+                      (LucideIcons.shieldCheck, '100% on-device'),
                       (LucideIcons.circleCheck, 'Safe deletion review'),
                       (LucideIcons.sparkles, 'Smart duplicate & blur scans'),
                     ])
@@ -607,14 +584,6 @@ class _WelcomeState extends ConsumerState<Welcome> {
                         child: const Text('Decide later'),
                       ),
                     ),
-                    if (s.telemetry.available)
-                      TextButton(
-                        onPressed: asking ? null : () => showSharing(context),
-                        child: Text(
-                          'Help improve Sift (optional)',
-                          style: style(13.5, 520, context.ink.muted),
-                        ),
-                      ),
                   ],
                 ),
               ),

@@ -4,11 +4,13 @@
 :root{
   --bg:#101010;--text:#f5f5f5;--mute:#acacac;--line:#303030;--paper:#1b1b1b;--frame:#2b2c2a;--well:#191a18;
   --accent:#c5f4a5;--contrast:#101010;--red:#ff7676;--gold:#f4c76b;
-  --header:72px;
+  --safe-top:env(safe-area-inset-top,0px);
+  --safe-bottom:env(safe-area-inset-bottom,0px);
+  --header:calc(72px + var(--safe-top));
   --header-lift:8px;
   --pin-top:calc(var(--header) - var(--header-lift));
   --pin-height:calc(100dvh - var(--pin-top));
-  --gutter:clamp(16px,3.5vw,72px);
+  --gutter:max(clamp(16px,3.5vw,72px),env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));
   --wrap:min(max(1740px,84vw),100vw - 2*var(--gutter));
   --rim:clamp(8px,1.5vw,28px);
   --round:clamp(24px,3.6vw,60px);
@@ -56,11 +58,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 :is(.primary,.quiet):is(:hover,:focus-visible) svg:last-child{transform:translateX(5px)}
 #download{gap:10px;transition:color .16s,transform .3s var(--spring)}
 #download:active{transform:scale(.97);transition-duration:.12s}
-#download span{transition:transform .22s var(--ease)}
-#download:is(:hover,:focus-visible) span{transform:translateX(-2px)}
-#download svg{width:22px;height:22px;overflow:visible;transform:none}
-#download .stem{transform-origin:12px 15px}
-#download .tray{transform-origin:12px 19.5px}
+.get span{transition:transform .22s var(--ease)}
+.get:is(:hover,:focus-visible) span{transform:translateX(-2px)}
+button.get svg{flex:none;width:22px;height:22px;overflow:visible;transform:none}
+.get .stem{transform-origin:12px 15px}
+.get .tray{transform-origin:12px 19.5px}
 .git .out,.source svg{transform:rotate(-45deg);width:18px}
 :is(.git .out,.source svg){transition:translate .24s var(--ease)}
 /* The arrow leaves through one corner while its twin arrives from the other. */
@@ -96,7 +98,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 }
 
 /* Header: a closed bar with the logo on the exact centre line. The menu deals its links out from behind it. */
-header{position:sticky;top:0;z-index:20;height:var(--header);transition:translate .32s var(--glide)}
+header{position:sticky;top:0;z-index:20;height:var(--header);padding-top:var(--safe-top);transition:translate .32s var(--glide)}
 header::before{content:'';position:absolute;z-index:1;inset:0;background:var(--bg)}
 header.slim{translate:0 calc(-1*var(--header-lift))}
 .bar{position:relative;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;width:var(--wrap);height:calc(100% - 8px);margin:auto;pointer-events:none}
@@ -159,7 +161,7 @@ main{position:relative;z-index:1;background:var(--bg)}
 .hero-frame{
   position:relative;display:grid;width:calc(var(--wrap) - 2*var(--rim));height:100%;margin:auto;
   padding:clamp(40px,12svh,132px) clamp(20px,3vw,48px) calc(var(--peek) + clamp(16px,3svh,36px));
-  grid:auto 1fr/1fr auto 1fr;gap:0 32px;
+  grid:auto 1fr/minmax(0,1fr) auto minmax(0,1fr);gap:0 32px;
   border:1px solid var(--line);border-radius:var(--round);overflow:clip;
 }
 .sheet-lines{
@@ -175,8 +177,13 @@ h1{
   font-size:min(16.6cqw,37svh,360px);line-height:.86;letter-spacing:-.035em;word-spacing:-.02em;white-space:nowrap;
 }
 .intro{position:relative;grid-area:2/1;align-self:end;max-width:28ch;font-size:clamp(17px,1.35vw,21px);line-height:1.45;color:var(--text)}
-.cta{position:relative;z-index:1;grid-area:2/3;align-self:end;justify-self:end;display:flex;align-items:center;gap:24px}
+.cta{position:relative;z-index:1;grid-area:2/3;align-self:end;justify-self:end;display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;max-width:100%}
 .prints{position:relative;grid-area:2/2;width:min(21vw,34svh,300px);margin-top:calc(var(--lap,3.4svh)*-1)}
+@media(min-width:1101px) and (max-aspect-ratio:5/2){
+  /* Reserve room for the rotated edges on both sides of the centre print. */
+  .prints{width:min(34svh,300px,calc((var(--wrap) - 2*var(--rim) - 6vw - 740px)/2));margin-top:6px}
+  .intro{max-width:min(28ch,calc(100% - 5vw))}
+}
 .prints .pic{position:absolute;width:100%;box-shadow:0 10px 28px #0006}
 .prints .pic:nth-child(1){transform:translate(-34%,9%) rotate(-11deg)}
 .prints .pic:nth-child(2){transform:translate(34%,8%) rotate(9deg)}
@@ -184,10 +191,15 @@ h1{
 
 .strays{display:none}
 @media(min-width:1101px) and (min-height:700px){
-  .strays{display:block}
-  .strays .pic{position:absolute;width:min(12vw,20svh,230px);top:38%;box-shadow:0 10px 28px #0005}
-  .strays .pic:nth-child(1){left:-4.4vw;transform:rotate(11deg)}
-  .strays .pic:nth-child(2){right:-4.4vw;transform:rotate(-9deg)}
+  /* Size the edge photos from the space below the headline. */
+  .strays{display:block;grid-area:2/1/3/4;position:relative;container-type:size;margin-inline:clamp(-48px,-3vw,-20px)}
+  .strays .pic{
+    --size:min(12vw,20svh,230px,calc((100cqh - 104px)*.68));
+    position:absolute;width:var(--size);top:calc(20px + (100cqh - 104px - var(--size)*1.45)*.25);
+    box-shadow:0 10px 28px #0005;
+  }
+  .strays .pic:nth-child(1){left:calc(var(--size)*-.4);transform:rotate(11deg)}
+  .strays .pic:nth-child(2){right:calc(var(--size)*-.4);transform:rotate(-9deg)}
 }
 
 .panel{border:var(--rim) solid var(--frame);border-radius:var(--round);background:var(--paper)}
@@ -268,7 +280,7 @@ html:not(.js) :is(#theme,#menu,#compare){display:none}
 .app{margin-top:clamp(40px,7svh,80px)}
 .app-stage{display:grid;grid-template-columns:minmax(0,42fr) minmax(0,58fr);gap:clamp(32px,5vw,80px);align-items:center}
 .app-list{position:relative;border-bottom:1px solid var(--line)}
-.app-list button{display:block;width:100%;padding:clamp(16px,2.9svh,30px) 0 clamp(16px,2.9svh,30px) 28px;text-align:left;border-top:1px solid var(--line)}
+.app-list button{display:block;width:100%;padding:clamp(12px,2.4svh,30px) 0 clamp(12px,2.4svh,30px) 28px;text-align:left;border-top:1px solid var(--line)}
 .app-list button:focus-visible{outline-offset:-3px}
 .app-list strong{display:block;font:700 clamp(34px,3.1vw,54px)/.95 var(--display);letter-spacing:-.02em;color:var(--mute);transition:color .2s}
 .app-list span{display:block;margin-top:10px;max-width:38ch;line-height:1.45;color:var(--mute)}
@@ -319,7 +331,7 @@ html:not(.js) .screen{border-radius:32px;border:1px solid var(--line)}
 .scraps-stage,.watch,.behind,.device,.film,.fan,.prints,.strays,.days,.day-prints,.roll,#cue,header{user-select:none;-webkit-user-select:none}
 .scraps-head :is(h2,p),.sorted .scraps-end{user-select:text;-webkit-user-select:text}
 :is(.native,.scrub) footer:not(.tall,.arrived) .coda{user-select:none;-webkit-user-select:none}
-:is(.native,.scrub) footer:not(.tall,.arrived) .coda a{pointer-events:none}
+:is(.native,.scrub) footer:not(.tall,.arrived) .coda :is(a,button){pointer-events:none}
 
 /* The screenshot graveyard. Each scrap knows three places, in percent of the field:
    the pile (p), its group (g), and the phone versions of both (m, n). At rest it is in its group. */
@@ -520,9 +532,11 @@ html:not(.js) .screen{border-radius:32px;border:1px solid var(--line)}
 /* Privacy and questions share one frame. */
 .home-panel{overflow:clip}
 #privacy{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(24px,5vw,88px);align-items:center;padding:0 clamp(20px,5vw,88px);border-bottom:1px solid var(--line)}
-#privacy>div{padding-block:clamp(48px,9svh,104px)}
-#privacy p{margin-top:28px;font-size:clamp(17px,1.35vw,21px)}
-.privacy-shot{background:var(--bg);border-radius:32px 32px 0 0;align-self:end;justify-self:center;width:min(100%,380px);height:clamp(430px,66svh,620px);margin-top:48px;border:1px solid var(--line);border-bottom:0}
+#privacy>div:first-child{padding-block:clamp(48px,9svh,104px)}
+#privacy>div:first-child p{margin-top:28px;font-size:clamp(17px,1.35vw,21px)}
+.privacy-shot{background:var(--bg);border-radius:32px 32px 0 0;align-self:end;justify-self:center;width:min(100%,380px);margin-top:48px;border:1px solid var(--line);border-bottom:0}
+.privacy-shot .phone{aspect-ratio:auto}
+.privacy-shot .ui{height:auto}
 .shot-drift{display:block;border-radius:inherit}
 .privacy-shot .u-mid{justify-content:flex-start;padding-top:6em}
 #faq{overflow-anchor:none;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:24px clamp(24px,5vw,88px);padding:clamp(48px,8svh,88px) clamp(20px,5vw,88px) clamp(32px,5svh,56px)}
@@ -542,9 +556,10 @@ summary:focus-visible{outline-offset:-3px}
 /* Ending: one pinned stage where the film takes over, then hands three frames to the closing print fan.
    Unpinned (short screens, reduced motion, no script) the film is simply a strip above the closing headline. */
 main{overflow-x:clip;padding-bottom:clamp(40px,7svh,80px)}
-footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:var(--bg)}
+footer{--stage:calc(100dvh - var(--header));--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:var(--bg)}
 .ending{position:relative;display:flex;flex-direction:column;min-height:var(--stage)}
-.coda{flex:1;display:flex;flex-direction:column;padding-top:clamp(4px,1.2svh,28px)}
+.coda{flex:1;display:flex;flex-direction:column;padding-block:clamp(4px,1.2svh,28px) var(--safe-bottom)}
+.coda>*{flex-shrink:0}
 .reel{overflow:clip;width:100%}
 .reel-in{width:100%}
 .film{
@@ -558,9 +573,9 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
 .film>.pic{position:relative}
 .film .gone{position:absolute;inset:0;width:100%;height:100%}
 .film .pic{flex:none;width:var(--fw);border-radius:3px;background-color:#050505}
-.finale{margin-top:auto;position:relative;display:grid;justify-items:center;width:100%}
+.finale{margin-top:auto;position:relative;display:grid;justify-items:center;width:100%;gap:clamp(14px,2.4svh,30px)}
 .finale h2{grid-area:1/1;align-self:start;font-size:min(var(--wrap)*.169,38svh,380px);line-height:.86;letter-spacing:-.035em;word-spacing:-.02em;white-space:nowrap}
-.fan{--w:min(22vw,32.5svh,460px);position:relative;grid-area:1/1;align-self:end;width:var(--w);aspect-ratio:4/5;margin:calc(min(var(--wrap)*.112,16svh) + min(var(--wrap)*.032,clamp(30px,5.2svh,60px))) 0 calc(var(--w)*.2)}
+.fan{--w:min(22vw,29svh,460px);position:relative;width:var(--w);aspect-ratio:4/5;margin-bottom:calc(var(--w)*.2)}
 .fan .pic{position:absolute;inset:0;box-shadow:0 10px 28px #0006;translate:calc(var(--px,0)*var(--deep) + var(--sx,0px)) calc(var(--py,0)*var(--deep) - var(--up,0px));rotate:var(--ease-off,0deg);transition:translate .34s var(--spring),rotate .34s var(--spring)}
 .fan .pic:nth-child(1){--deep:-10px;--out:3.5deg;--ex:-70%;--ey:6%;--er:-14deg;transform:translate(var(--ex),var(--ey)) rotate(var(--er))}
 .fan .pic:nth-child(2){--deep:-11px;--out:-3.5deg;--ex:70%;--ey:6%;--er:14deg;transform:translate(var(--ex),var(--ey)) rotate(var(--er))}
@@ -575,9 +590,9 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   .fan:has(.pic:nth-child(3):hover) .pic:nth-child(2){--sx:7px}
 }
 .prints .pic{translate:0 calc(var(--lift-up,0)*-7px);rotate:calc(var(--lean,0)*1.6deg);scale:calc(1 + var(--lift-up,0)*.025);transition:translate .3s var(--glide),rotate .3s var(--glide),scale .3s var(--glide)}
-#replay{align-self:center;height:58px;margin:clamp(22px,2.7svh,34px) 0 clamp(4px,.8svh,20px);padding:0 34px;border-radius:32px;font-size:20px;transition:translate .2s var(--ease),scale .12s ease-out}
-#replay:hover{translate:0 -3px}
-#replay:active{transform:none;scale:.97;translate:0}
+#footer-download{align-self:center;height:58px;margin:clamp(22px,2.7svh,34px) 0 clamp(4px,.8svh,20px);padding:0 34px;border-radius:32px;font-size:20px;transition:translate .2s var(--ease),scale .12s ease-out}
+#footer-download:hover{translate:0 -3px}
+#footer-download:active{transform:none;scale:.97;translate:0}
 .foot-nav{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 40px;padding:0 0 clamp(4px,1.4svh,18px);font-weight:540}
 .foot-nav{margin-top:auto}
 .feedback{position:relative}
@@ -603,24 +618,35 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
 @media(min-height:620px){
   .hero{position:sticky;top:var(--header)}
 }
-@media(max-height:1010px) and (min-width:821px){
+@media(max-height:1010px) and (min-width:1241px){
   /* One line instead of two keeps the prints at full size. */
   .coda{position:relative}
   .foot-nav{position:absolute;z-index:1;left:50%;bottom:4px;translate:-50%;gap:0 28px;padding:0;white-space:nowrap}
   .foot-row{margin-top:auto;padding:4px 0}
 }
 @media(max-height:820px) and (min-width:821px){
-  .fan{--w:min(22vw,32svh);margin-top:calc(min(var(--wrap)*.112,18.5svh) + 33px)}
-  #replay{height:52px;font-size:18px;margin:20px 0 0}
+  .fan{--w:min(22vw,27svh)}
+  #footer-download{height:52px;font-size:18px;margin:20px 0 0}
+}
+@media(min-width:821px) and (max-width:1366px){
+  .hero .cta{font-size:15px;gap:16px}
+  .hero .primary{padding-inline:16px}
 }
 @media(max-width:1100px){
   .hero-frame{column-gap:16px}
   .prints{width:min(16vw,34svh)}
   .cta{gap:16px}
 }
+@media(min-width:821px) and (max-width:1100px) and (min-height:620px){
+  .hero-frame{grid-template-rows:auto 1fr auto;padding-top:clamp(32px,7svh,92px)}
+  .hero .intro{grid-area:3/1/4/3;max-width:32ch}
+  .hero .cta{grid-area:3/2/4/4;align-self:center}
+  .hero .prints{width:min(24vw,calc((var(--stage) - var(--peek) - 10svh - 15vw - 110px)*.65));margin-top:10px}
+}
 @media(max-width:1240px){
   /* The links are dealt downward instead, onto a sheet that slides from under the bar. */
-  .bar>nav{z-index:0;inset:calc(100% + 8px) calc(50% - 50vw) auto;padding:28px 0 36px;max-height:calc(100svh - var(--header));overflow:visible;background:var(--bg);border-bottom:1px solid var(--line);clip-path:inset(-90px 0 calc((1 - var(--q,0))*100%) 0)}
+  .bar>nav{z-index:0;inset:calc(100% + 8px) calc(50% - 50vw) auto;padding:28px var(--gutter) calc(36px + var(--safe-bottom));max-height:calc(100dvh - var(--header));overflow:auto;overscroll-behavior:contain;background:var(--bg);border-bottom:1px solid var(--line);clip-path:inset(-90px 0 calc((1 - var(--q,0))*100%) 0)}
+  .bar>nav.live{pointer-events:auto}
   .js .bar>nav:not(.live){visibility:hidden}
   .half,.half.l,.half.r{position:static;display:grid;justify-items:center;overflow:visible;mask-image:none}
   .nav-item{height:clamp(46px,7svh,64px);padding-inline:28px;font:700 clamp(32px,5svh,46px)/1 var(--display);letter-spacing:-.015em}
@@ -628,9 +654,16 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   .nav-item[aria-current]{color:var(--accent)}
   html:not(.js) .bar>nav{display:none}
 }
-@media(max-width:1240px) and (max-height:560px){
-  .bar>nav{display:grid;grid-template-columns:1fr 1fr;padding:14px 0 18px}
+@media(min-width:500px) and (max-width:1240px) and (max-height:560px){
+  .bar>nav{display:grid;grid-template-columns:1fr 1fr;padding-block:12px calc(12px + var(--safe-bottom))}
+  .nav-item{padding-inline:10px}
   html:not(.js) .bar>nav{display:none}
+}
+@media (pointer:coarse) and (max-width:599px),
+       (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:1000px){
+  .ticks{display:none}
+  .bar{height:100%}
+  .bar>nav{top:100%}
 }
 @media(max-width:480px){
   .git{width:44px;padding:0;justify-content:center;border:0}
@@ -639,9 +672,10 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   .tools{gap:0;margin-right:-10px}
 }
 @media(max-width:820px){
-  :root{--header:64px}
+  :root{--header:calc(64px + var(--safe-top));--header-lift:6px}
   .opening{--lift:-2vh}
-  .hero-frame{grid:auto auto auto 1fr/minmax(0,1fr);padding-top:clamp(24px,4svh,56px)}
+  .hero,.hero-frame{height:auto;min-height:var(--stage)}
+  .hero-frame{grid:auto auto auto 1fr/minmax(0,1fr);padding-top:clamp(24px,4svh,56px);min-height:calc(var(--stage) - 16px)}
   .hero-type{grid-area:1/1}
   .hero .intro{grid-area:2/1;align-self:start;margin-top:20px;max-width:34ch}
   .hero .cta{grid-area:3/1;align-self:start;justify-self:start;margin-top:24px}
@@ -657,62 +691,91 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   .mini svg{position:absolute;right:0;bottom:0;width:44px;height:44px;padding:11px;border-radius:50%;background:var(--bg);border:1px solid var(--line)}
   .left .mini .pic{transform:rotate(-7deg)}.up .mini .pic{transform:translateY(-7%)}.right .mini .pic{transform:rotate(7deg)}
   .app-stage{display:block}
-  .app-list{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:0;padding-bottom:88px}
+  .app-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:0;padding-bottom:calc(1.45em * 3 + 24px)}
   .app-list button{min-height:52px;padding:0;text-align:center;border-top:0;border-bottom:1px solid var(--line)}
   .app-list strong{font-size:clamp(20px,5.6vw,34px)}
-  .app-list span{position:absolute;left:0;bottom:16px;height:56px;width:100%;max-width:52ch;text-align:left;visibility:hidden}
+  .app-list span{position:absolute;left:0;top:56px;width:100%;max-width:52ch;text-align:left;visibility:hidden}
   .app-list [aria-selected=true] span{visibility:visible}
   .tab-mark{width:var(--tw,0);height:2px}
   .screens{--sh:clamp(430px,calc(100svh - 300px),680px);height:calc(var(--sh) + 72px);border-radius:28px}
   .repeats,#privacy,#faq{grid-template-columns:minmax(0,1fr)}
   #pair{--w:min(27vw,210px);height:calc(var(--w)*1.25 + 72px)}
   #pair figcaption{font-size:14px}
-  .privacy-shot{margin-top:0;height:440px;justify-self:center}
-  #privacy>div{padding-bottom:16px}
+  .privacy-shot{margin-top:0}
+  #privacy>div:first-child{padding-bottom:16px}
   .foot-row{gap:20px}
-  .fan{--w:min(25vw,32.5svh);margin-top:calc(var(--wrap)*.112 + 21px)}
+  .fan{--w:min(25vw,30svh)}
+}
+@media(min-width:821px) and (orientation:portrait){
+  .hero-frame{grid-template-rows:auto 1fr auto;column-gap:16px;padding-top:7svh}
+  .hero .prints{width:min(40vw,34svh);aspect-ratio:4/5;align-self:center;margin-top:0}
+  .hero .intro{grid-area:3/1/4/3;max-width:32ch}
+  .hero .cta{grid-area:3/2/4/4;align-self:center}
+  .strays{display:none}
+  .fan{--w:min(30vw,30svh)}
+}
+@media(max-width:1240px){
+  .foot-row{flex-wrap:wrap;gap:8px 16px}
+  .foot-row .up{padding:0 14px;border:1px solid var(--line);border-radius:24px;color:var(--text)}
+  .foot-row .up svg{color:var(--accent)}
 }
 @media(max-width:560px){
   .brand{font-size:24px}.brand svg{width:28px}
   .opening{--peek:clamp(64px,10svh,96px)}
   .hero-type{text-align:left}
-  h1{font-size:min(33vw,19.5svh);line-height:.82;padding:.1em .1em .12em;margin-left:-6px;width:calc(100% + 12px)}
+  .hero-frame{padding-inline:clamp(12px,4vw,20px)}
+  h1{display:block;font-size:clamp(68px,min(36.5cqw,15.8svh),166px);line-height:1.04;padding:.04em .12em .08em}
   h1 span{display:block}
-  h1{display:block}
-  .hero .cta{gap:14px;font-size:15px}
-  .hero .cta .primary{height:52px;padding:0 18px}
-  .hero .prints{align-self:start;width:min(38vw,24svh)}
+  h1 span:first-child{margin-bottom:.035em}
+  .hero .cta{gap:6px clamp(10px,3vw,16px);font-size:clamp(14px,3.8vw,16px);margin-top:16px}
+  .hero .cta .primary{height:52px;padding-inline:clamp(12px,3.5vw,18px)}
+  #download{gap:6px}
+  .hero .prints{align-self:start;width:min(38vw,24svh);height:0;margin-top:0;top:28px}
+  .day-sheet{gap:14px}
+  .day-prints{--dh:min(24vw,104px)}
+  .day-sheet p{font-size:15px}
   summary{min-height:72px}
-  .finale h2{font-size:min(29vw,17.6svh);text-align:center;white-space:normal;width:min-content;line-height:.82}
-  .fan{--w:min(37vw,21.5svh);margin-top:calc(min(70vw,41svh) + 6px)}
+  .finale{--space:calc(var(--stage) - var(--safe-bottom) - 206px)}
+  .finale h2{font-size:clamp(54px,min(27vw,var(--space)*.18),150px);text-align:center;white-space:normal;width:min-content;line-height:1.04}
+  .fan{--w:clamp(84px,min(37vw,var(--space)*.26),206px)}
   .fan .pic:nth-child(1){--ex:-58%;--ey:7%;--er:-13deg}
   .fan .pic:nth-child(2){--ex:58%;--ey:7%;--er:13deg}
-  #replay{height:58px;padding:0 28px;font-size:18px}
-  .foot-nav{gap:0 18px;font-size:15px;padding:0 0 12px}
-  .foot-row{font-size:14px;gap:16px}
+  #footer-download{height:52px;padding:0 24px;font-size:17px;margin:18px auto 8px}
+  .foot-nav{gap:0 clamp(8px,3vw,18px);font-size:clamp(14px,3.8vw,15px);padding:0 0 4px}
+  .foot-row{font-size:14px;gap:10px}
 }
 
 @media(max-height:619px){
   .hero{height:auto;min-height:0}
-  .hero-frame{height:auto}
+  .hero-frame{height:auto;min-height:0}
   .ending{min-height:0}
 }
-@media(max-height:619px) and (min-width:600px){
-  .hero-frame{grid:auto auto auto/1fr auto;padding-top:16px;padding-bottom:calc(var(--peek) + 20px)}
+@media(max-height:619px) and (min-width:561px){
+  .hero-frame{grid:auto auto auto/minmax(0,1fr) auto;padding-top:16px;padding-bottom:calc(var(--peek) + 20px)}
   .hero-type{grid-area:1/1/2/3}
   .hero .intro{grid-area:2/1;align-self:end;max-width:36ch;margin-top:8px}
   .hero .cta{grid-area:3/1;justify-self:start;align-self:start;margin-top:16px}
-  .hero .prints{grid-area:2/2/4/3;align-self:start;justify-self:end;width:min(16vw,36svh);aspect-ratio:4/5;margin:8px 80px 0 0}
+  .hero .prints{grid-area:2/2/4/3;align-self:start;justify-self:center;width:min(15vw,36svh);aspect-ratio:4/5;margin:8px 6vw 0}
+  .hero .cta{font-size:15px;gap:12px}
+  .hero .primary{height:48px;padding-inline:14px}
+  .hero .intro{font-size:16px;line-height:1.35}
   .screens{--sh:460px;height:520px}
   .watch-frame{height:400px}
 }
 
-@media(max-width:360px){
-  .app-list{padding-bottom:108px}
-  .app-list span{height:76px}
-  .hero-frame{padding-inline:14px}
-  .hero .cta{flex-wrap:wrap;gap:4px 14px;font-size:15px}
-  .hero .cta .primary{padding:0 14px}
+@media(max-width:359px){
+  .hero .cta{width:100%;flex-direction:column;align-items:stretch}
+  .hero .cta .primary,#download{height:46px;min-height:46px}
+  #download{justify-content:center}
+  .app-list strong{font-size:18px}
+  .foot-nav{font-size:13px;column-gap:9px}
+  .foot-row .up{padding-inline:10px}
+}
+@media(max-width:560px) and (max-height:659px){
+  .hero-frame{padding-top:16px}
+  h1{font-size:clamp(64px,min(36.5cqw,13.2svh),86px)}
+  .hero .intro{margin-top:12px;font-size:16px}
+  .hero .cta{margin-top:10px}
 }
 
 /* Entry: scattered prints gather into one pile, the pile becomes the mark, and the mark takes its place in the bar.
@@ -758,8 +821,9 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
     /* Only the entrance shares a grid row. The hero's sticky area ends at the pin. */
     :is(.native,.scrub) .opening{
       --hold:35svh;
-      grid-template-rows:calc(max(560px,var(--stage)) + var(--hold) - var(--peek)) var(--pin-height) auto;
+      grid-template-rows:auto var(--pin-height) auto;
     }
+    :is(.native,.scrub) .hero-track::after{content:'';display:block;height:calc(var(--pin-height) + var(--hold) - var(--peek))}
     :is(.native,.scrub) .ways{height:calc(var(--pin-height) + 292svh)}
     :is(.native,.scrub) .how-panel{position:sticky;top:var(--pin-top)}
     :is(.native,.scrub) .story{height:var(--pin-height)}
@@ -806,9 +870,9 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
       animation-range:entry 0% entry calc(100% - var(--pin-top));
     }
   }
-  .scrub :where(.sheet-lines,.hero-type,.prints .pic,.how-panel,.story,.card,.swing,.stamp,.edge,.say,.say h3,.mini .pic,.spread,.shot-drift,.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#replay,.foot-nav,.foot-row,.scrap,.paper,.kind,.scraps-head,.scraps-end b){animation:1s linear both paused;animation-delay:calc(var(--p,0)*-1s)}
+  .scrub :where(.sheet-lines,.hero-type,.prints .pic,.how-panel,.story,.card,.swing,.stamp,.edge,.say,.say h3,.mini .pic,.spread,.shot-drift,.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row,.scrap,.paper,.kind,.scraps-head,.scraps-end b){animation:1s linear both paused;animation-delay:calc(var(--p,0)*-1s)}
   @supports (animation-timeline:view()) and (timeline-scope:--a){
-    .native :where(.sheet-lines,.hero-type,.prints .pic,.how-panel,.story,.card,.swing,.stamp,.edge,.say,.say h3,.mini .pic,.spread,.shot-drift,.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#replay,.foot-nav,.foot-row,.travel,.scrap,.paper,.kind,.scraps-head,.scraps-end b){animation:auto linear both}
+    .native :where(.sheet-lines,.hero-type,.prints .pic,.how-panel,.story,.card,.swing,.stamp,.edge,.say,.say h3,.mini .pic,.spread,.shot-drift,.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row,.travel,.scrap,.paper,.kind,.scraps-head,.scraps-end b){animation:auto linear both}
     .native :is(.sheet-lines,.hero-type,.prints .pic,.how-panel){animation-timeline:scroll(root);animation-range:0 108vh}
     .native .travel{animation-name:travel;animation-timeline:scroll(root)}
     .ways{view-timeline:--ways;view-timeline-inset:0px}
@@ -827,7 +891,7 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
     #privacy{view-timeline:--privacy;view-timeline-inset:0px}
     .native .shot-drift{animation-timeline:--privacy;animation-range:cover 0% cover 60%}
     footer{view-timeline:--end;view-timeline-inset:0px}
-    .native :is(.reel,.gone,.finale h2,.fan .pic,#replay,.foot-nav,.foot-row){animation-timeline:--end;animation-range:contain}
+    .native :is(.reel,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row){animation-timeline:--end;animation-range:contain}
     .native .reel-in{animation-timeline:--end;animation-range:entry 0% entry 100%}
     .native .film{animation-timeline:--end;animation-range:entry 0% contain 38%}
   }
@@ -835,7 +899,7 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   @media(max-height:619px){:is(.native,.scrub) :is(.story,.card,.swing,.stamp,.edge,.say,.say h3){animation:none!important}}
   @media(min-width:821px){:is(.native,.scrub) .say{animation:none!important}}
   @media(max-height:619px){:is(.native,.scrub) :is(.scrap,.paper,.kind,.scraps-head,.scraps-end b){animation:none!important}}
-  footer.tall :is(.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#replay,.foot-nav,.foot-row){animation:none!important}
+  footer.tall :is(.reel,.reel-in,.film,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row){animation:none!important}
   :is(.native,.scrub){
     .sheet-lines{animation-name:lift-sheet}
     .hero-type{animation-name:lift-type;transform-origin:50% 30%}
@@ -863,7 +927,7 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
     .fan .pic:nth-child(1){animation-name:print-left}
     .fan .pic:nth-child(2){animation-name:print-right}
     .fan .pic:nth-child(3){animation-name:print-centre}
-    #replay{animation-name:call}
+    #footer-download{animation-name:call}
     .foot-nav,.foot-row{animation-name:last}
   }
   #pair.open .spread{animation:none!important}
@@ -954,11 +1018,11 @@ footer{--fw:clamp(118px,23.5svh,250px);--gap:10px;position:relative;background:v
   @keyframes fill{from{transform:scaleX(0)}}
   @keyframes figure{from{transform:translateY(1em);opacity:0}}
 
-  .foot-row .up:is(:hover,:focus-visible) svg{animation:lift .32s var(--turn)}
+  .foot-row .up:is(:hover,:focus-visible,:active) svg{animation:lift .32s var(--turn)}
   @keyframes lift{45%{translate:0 -5px}78%{translate:0 1px}}
-  #download:is(:hover,:focus-visible) .drop{animation:drop .38s var(--turn)}
-  #download:is(:hover,:focus-visible) .stem{animation:squash .38s var(--turn)}
-  #download:is(:hover,:focus-visible) .tray{animation:tray .38s var(--turn)}
+  .get:is(:hover,:focus-visible) .drop{animation:drop .38s var(--turn)}
+  .get:is(:hover,:focus-visible) .stem{animation:squash .38s var(--turn)}
+  .get:is(:hover,:focus-visible) .tray{animation:tray .38s var(--turn)}
   @keyframes drop{45%,58%{transform:translateY(4px)}}
   @keyframes squash{45%,58%{transform:scaleY(.62)}}
   /* A started download: the arrow drops, its shaft folds away and the head opens into a tick. */

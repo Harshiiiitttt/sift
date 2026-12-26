@@ -209,6 +209,8 @@ for(const type of ['wheel','touchstart','pointerdown','keydown'])addEventListene
 $('.foot-row .up').onclick=e=>{
  e.preventDefault()
  stay()
+ main.tabIndex=-1
+ main.focus({preventScroll:true})
  const from=scrollY,start=performance.now()
  if(reduced.matches)return scrollTo({top:0,behavior:'instant'})
  returning=requestAnimationFrame(function step(now){
@@ -315,7 +317,7 @@ document.addEventListener('pointerdown',e=>{
 document.addEventListener('focusin',e=>{
  if(navOpen&&!header.contains(e.target))menu(false)
  // Footer controls arrive last, so keyboard focus goes straight to the finished composition.
- if(footer.contains(e.target)&&e.target.matches(':focus-visible')&&scrollY<limit-2)
+ if(!footer.classList.contains('tall')&&footer.contains(e.target)&&e.target.matches(':focus-visible')&&scrollY<limit-2)
    scrollTo(0,root.scrollHeight)
 })
 document.addEventListener('keydown',e=>{
@@ -611,7 +613,7 @@ const tracks=[
  ['.shot-drift','#privacy',cover(0,.6)],
  ['.reel-in','footer',(box,vh)=>[box.top-vh,box.top]],
  ['.film','footer',(box,vh)=>[box.top-vh,box.top+(box.height-vh)*.38]],
- ['.reel,.gone,.finale h2,.fan .pic,#replay,.foot-nav,.foot-row','footer',contain(0,1)],
+ ['.reel,.gone,.finale h2,.fan .pic,#footer-download,.foot-nav,.foot-row','footer',contain(0,1)],
  ...all('.mini .pic').map(el=>[el,el.parentElement,cover(.1,.55)])
 ].map(([els,track,range])=>({els:typeof els==='string'?all(els):[els],track:typeof track==='string'?$(track):track,range}))
 tracks.film=tracks.find(t=>t.els[0].matches('.film'))
@@ -635,7 +637,7 @@ function codaHeight(coda){
  return [...coda.children].filter(el=>getComputedStyle(el).position!=='absolute').reduce((sum,el)=>{
    const s=getComputedStyle(el),fixed=v=>v==='auto'?0:parseFloat(v)||0
    return sum+el.offsetHeight+(el.matches('.finale,.foot-nav')?0:fixed(s.marginTop))+fixed(s.marginBottom)
- },parseFloat(style.paddingTop))
+ },parseFloat(style.paddingTop)+parseFloat(style.paddingBottom))
 }
 // The three closing prints come out of the film's visible left edge, its middle and its right
 // edge. Which frames those are depends on the screen, so the strip is loaded to match, with a
@@ -667,8 +669,9 @@ const rulerMarks=sections.map(()=>ticks.appendChild(document.createElement('i'))
 function measure(){
  headerHeight=header.offsetHeight
  // The ending is pinned only when the whole closing composition fits under the header.
- const coda=$('.coda'),spare=coda.offsetHeight-coda.scrollHeight
- footer.classList.toggle('tall',codaHeight(coda)>innerHeight-headerHeight+1||spare<-1)
+ const coda=$('.coda')
+ const canPin=matchMedia('(min-height:620px)').matches&&codaHeight(coda)<=innerHeight-headerHeight+1
+ footer.classList.toggle('tall',!canPin)
  placePrints()
  rulerWidth=ticks.offsetWidth
  limit=Math.max(1,root.scrollHeight-innerHeight)
@@ -691,8 +694,10 @@ function measure(){
 function update(){
  frame=0
  const y=scrollY
- if(!native||reduced.matches)travel.style.setProperty('--progress',clamp(y/limit))
- bendRuler(y)
+ if(rulerWidth){
+   if(!native||reduced.matches)travel.style.setProperty('--progress',clamp(y/limit))
+   bendRuler(y)
+ }
  header.classList.toggle('slim',y>innerHeight*.6)
  if(!target){
    const line=y+headerHeight+Math.min(180,innerHeight*.24)
@@ -734,6 +739,7 @@ let measuring=0
 const remeasure=()=>{if(!settling)measuring||=requestAnimationFrame(()=>{measuring=0;measure()})}
 addEventListener('resize',remeasure)
 screen.orientation?.addEventListener('change',remeasure)
+window.visualViewport?.addEventListener('resize',remeasure)
 addEventListener('load',()=>{
  if(arrival!=='navigate')land()
  // Until now an opened section link lands at once; from here on, links glide.
